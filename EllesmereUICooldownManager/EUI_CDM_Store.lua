@@ -728,7 +728,8 @@ end
 
 -- The hide effects by saved value: the base mode the evaluators run, plus
 -- shift (the bar closes the gap: Shift Icons), usable (an unusable spell also
--- hides: Hidden Until Usable) and form (only the spell's form or stance
+-- hides: Hidden Until Usable), power (with usable: missing power counts as
+-- unusable too: Hidden Until Castable) and form (only the spell's form or stance
 -- decides, whatever its cooldown: Hidden Outside Form/Stance). A new hide
 -- effect is one entry here: the glows it cannot show beside derive from its
 -- base and flags (ns.CdStateGlowConflicts).
@@ -741,6 +742,8 @@ ns.CD_STATE_HIDE = {
     hiddenReadyShift    = { base = "hiddenReady", shift = true },
     hiddenUnusableShift = { base = "hiddenOnCD", shift = true, usable = true },
     hiddenFormShift     = { base = "hiddenOnCD", shift = true, form = true },
+    hiddenCastable      = { base = "hiddenOnCD", usable = true, power = true },
+    hiddenCastableShift = { base = "hiddenOnCD", shift = true, usable = true, power = true },
 }
 
 -- True for a Shift Icons effect
@@ -774,14 +777,25 @@ ns.CD_STATE_GLOWS = {
     glowOnCD             = "glowOnCD",
 }
 
+-- A "Replace with Buff" frame shows the buff while the spell is on cooldown,
+-- so the spell's cooldown effects stay off it: the On CD hides (Hidden (On CD),
+-- Until Usable, Until Castable, their Shift forms), Lower Alpha (On CD) and
+-- Glow (On CD). Its ready glows, Hidden (CD Ready) and Hidden Outside
+-- Form/Stance still apply.
+local function StandsIn(frame)
+    local fc = frame and ns._ecmeFC and ns._ecmeFC[frame]
+    return fc and fc.replacesCd and true or false
+end
+local function StandInHide(hide)
+    if hide == "lowerAlphaOnCD" then return nil end
+    local m = hide and ns.CD_STATE_HIDE[hide]
+    if m and m.base == "hiddenOnCD" and not m.form then return nil end
+    return hide
+end
+
 -- hide, glow for a settings table (nil for none). The glow comes back as saved,
--- so a single-value button* name keeps implying its style. Frames we inject
--- read nothing here: the preset menus store their effect in
--- customActiveStates, None included, so an old spell-family or bar-tier effect
--- never shows behind that menu's back.
-function ns.CdStateOf(settings, frame)
-    if not settings then return nil, nil end
-    if frame and ns.CdmIsInjectedFrame and ns.CdmIsInjectedFrame(frame) then return nil, nil end
+-- so a single-value button* name keeps implying its style.
+local function CdStatePair(settings)
     local GLOWS = ns.CD_STATE_GLOWS
     local e = settings.cdStateEffect
     local hide = e
@@ -811,12 +825,27 @@ function ns.CdStateOf(settings, frame)
     return hide, nil
 end
 
+-- Frames we inject read nothing here: the preset menus store their effect in
+-- customActiveStates, None included, so an old spell-family or bar-tier effect
+-- never shows behind that menu's back.
+function ns.CdStateOf(settings, frame)
+    if not settings then return nil, nil end
+    if frame and ns.CdmIsInjectedFrame and ns.CdmIsInjectedFrame(frame) then return nil, nil end
+    local hide, glow = CdStatePair(settings)
+    if StandsIn(frame) then
+        hide = StandInHide(hide)
+        if glow and ns.CD_STATE_GLOWS[glow] == "glowOnCD" then glow = nil end
+    end
+    return hide, glow
+end
+
 -- The hide half alone (the same gate, no glow walk).
 function ns.CdStateHideOf(settings, frame)
     if not settings then return nil end
     if frame and ns.CdmIsInjectedFrame and ns.CdmIsInjectedFrame(frame) then return nil end
     local e = settings.cdStateEffect
     if e == false or ns.CD_STATE_GLOWS[e] then return nil end
+    if StandsIn(frame) then return StandInHide(e) end
     return e
 end
 
@@ -949,6 +978,18 @@ function ns.RescanMaxStacksGlowFlag()
             return true
         end
     end)
+    -- Custom spells keep theirs in the Custom Active State store.
+    if not ns._cdmAnyMaxStacksGlow then
+        local store = ns.GetCustomActiveStates and ns.GetCustomActiveStates()
+        if store then
+            for _, e in pairs(store) do
+                if type(e) == "table" and e.maxStacksGlow and e.maxStacksGlow > 0 then
+                    ns._cdmAnyMaxStacksGlow = true
+                    break
+                end
+            end
+        end
+    end
 end
 
 -- Audio on Buff Gain/Loss gate: set ns._cdmAnyBuffSound once if any saved buff icon or
@@ -1163,25 +1204,6 @@ function ns.RescanCustomItemFlag()
                             return
                         end
                     end
-                end
-            end
-        end
-    end
-end
-
--- "Show Charges" (custom CD/utility spells) gate. Same contract as the flags above; zero cost in ProcessPresetCooldowns unless a custom spell opted in.
-function ns.RescanCustomForceCountFlag()
-    if ns._cdmAnyCustomForceCount or ns._customForceCountScanned then return end
-    local sp = SpellStore and SpellStore.GetSpecProfiles and SpellStore.GetSpecProfiles()
-    if not sp then return end
-    ns._customForceCountScanned = true
-    for _, prof in pairs(sp) do
-        local barSpells = prof and prof.barSpells
-        if barSpells then
-            for _, bs in pairs(barSpells) do
-                if bs and type(bs.customSpellForceCount) == "table" and next(bs.customSpellForceCount) then
-                    ns._cdmAnyCustomForceCount = true
-                    return
                 end
             end
         end
