@@ -184,11 +184,7 @@ local function OnEvent(self, event, arg1, ...)
         -- (SetAlpha on our own containers; Hide/SetParent on our own non-secure
         -- preview frames), so it can never be blocked or deferred. This forces
         -- the frames fully visible the instant combat begins, even if a preview
-        -- or size preview was still active, independent of the panel auto-close.
-        if ns._sizePreviewTier then
-            ns._sizePreviewTier = nil
-            if ns._HideSizePreview then ns._HideSizePreview() end
-        end
+        -- was still active, independent of the panel auto-close.
         if ns.EnsureRealFramesRestored then ns.EnsureRealFramesRestored() end
         -- Combat starting: hide role/leader icons on frames using the in-combat cogs.
         if ns._UpdateRoleIcons then ns._UpdateRoleIcons() end
@@ -370,8 +366,9 @@ local function OnEvent(self, event, arg1, ...)
             -- Party frames: rebuild unit map during combat
             if ns._partyFramesVisible then
                 wipe(ns._partyUnitToButton)
+                local me, meWanted = ns._partyRaidSelfButton, ns._RaidSelfWanted()
                 for _, btn in ipairs(ns._partyAllButtons) do
-                    if btn:IsVisible() then
+                    if btn:IsVisible() and (btn ~= me or meWanted) then
                         local u = btn:GetAttribute("unit")
                         if u then
                             ns._partyUnitToButton[u] = btn
@@ -386,6 +383,8 @@ local function OnEvent(self, event, arg1, ...)
                 -- own shown flag (set out of combat) says whether it owns the player.
                 local sb = ns._partySelfButton
                 if sb and sb:IsShown() then ns._partyUnitToButton.player = sb end
+                -- Likewise the Show Self in Raid button, by the roster.
+                if me and meWanted then ns._partyUnitToButton.player = me end
             end
             -- Combat zone-ins deliver GROUP_ROSTER_UPDATE in storms; unit maps stay
             -- per-fire (routing must be correct immediately) but the paint coalesces to
@@ -405,9 +404,13 @@ local function OnEvent(self, event, arg1, ...)
                         end
                     end
                     if ns._partyFramesVisible then
+                        -- The Show Self in Raid button is painted once the roster wants it,
+                        -- shown or not: its driver may show it after this pass, and nothing
+                        -- painted it while it stood hidden.
+                        local me = ns._RaidSelfWanted() and ns._partyRaidSelfButton
                         for _, btn in ipairs(ns._partyAllButtons) do
                             local u = btn:GetAttribute("unit")
-                            if u and btn:IsVisible() then
+                            if u and (btn == me or btn:IsVisible()) then
                                 ns._RosterPassPaint(btn, u)
                                 ns._UpdateButtonRange(u, btn)
                             end
@@ -560,6 +563,9 @@ local function OnEvent(self, event, arg1, ...)
     elseif event == "UNIT_DISPLAYPOWER" then
         -- The displayed power type changed (forms, spec swaps, vehicles):
         -- re-derive type + color + bounds once (Power Text's color too), then push the value.
+        -- Healer Mana Display: a Druid leaving a form shows their mana again at once.
+        local hmRows = ns._hmUnitRows
+        if hmRows and hmRows[arg1] then ns._HMUpdateValue(arg1) end
         local btn = unitToButton[arg1] or ns._partyUnitToButton[arg1]
         local d = btn and GetFFD(btn)
         if d and d.power then

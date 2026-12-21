@@ -318,6 +318,9 @@ do
                 end
             end
         end
+        -- 12.2 ACCESS [CooldownViewer items]: the own-drawn twins are in no
+        -- pool (EUI_CDM_OwnDrawn.lua).
+        if EllesmereUI.IS_122 == true then ns.OdEach(Apply) end
     end
 end
 
@@ -806,6 +809,16 @@ ns._MarkPresetCdDirty = function()
     _presetCdDirty = true
     _pcAllSettled = false
     if ns.ArmBuffTicker then ns.ArmBuffTicker() end
+end
+
+-- A usability edge the game sends no event for (WoW Forever's Fire Nova as
+-- its Fire totem comes or goes, EUI_CDM_ForeverFireNova.lua): the custom
+-- spell icons read their tint again on the next drain pass.
+ns.CdmCustomUsableEdge = function()
+    for f in pairs(_pcActive) do
+        if f._isCustomSpellFrame then f._cdEvalArm = true end
+    end
+    ns._MarkPresetCdDirty()
 end
 
 

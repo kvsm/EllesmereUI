@@ -1192,6 +1192,7 @@ end
 
 -- Options-page refresh: the Icon Zoom slider lands here (the retail sheet's
 -- own refresher is replaced, it walks the retail slot list).
+local refreshEquipmentPickerIcons
 function EllesmereUI._refreshCharSheetIconZoom()
     local z = Zoom()
     for _, d in pairs(FFD) do
@@ -1200,6 +1201,7 @@ function EllesmereUI._refreshCharSheetIconZoom()
             ns.WSkin.SetIconCrop(d.cropIcon, z)
         end
     end
+    if refreshEquipmentPickerIcons then refreshEquipmentPickerIcons() end
 end
 
 --------------------------------------------------------------------------------
@@ -2301,8 +2303,8 @@ local SHEET_BAR_STEADY_IDLE, SHEET_BAR_STEADY_HOVER = 0.25, 0.5
 -- (the quest window's lists; owner 2026-11-30: "should match the alpha of the
 -- character sheet stat sidebar scrollbar for not hovered and hovered"): a
 -- quarter strength, half while the list or the bar is under the pointer, the
--- thumb never brightened. Blizzard shows the bar only while the list scrolls
--- (SetHideIfUnscrollable), so only its strength is ours. ... : frames whose
+-- thumb never brightened. A list that cannot scroll keeps its bar faded out
+-- (ns.UnscrollableBars, set by the quest skin). ... : frames whose
 -- enter means the pointer may have moved on or off the list (its panel, the
 -- window: a row inside the list takes the window's leave).
 --
@@ -2313,12 +2315,14 @@ local SHEET_BAR_STEADY_IDLE, SHEET_BAR_STEADY_HOVER = 0.25, 0.5
 -- no quest could be picked from an NPC offering several. A hooked frame's
 -- click state is put back as it was read.
 function ns.ForeverSteadyBar(bar, area, ...)
-    if not (bar and area) or GetFFD(bar).steadyBar then return end
-    GetFFD(bar).steadyBar = true
+    if not bar then return end
+    local made = GetFFD(bar).steadyBar
+    if made or not area then return made end
     local track = bar.Track
     local thumb = track and track.Thumb
     local function Update()
         local alpha = (area:IsMouseOver() or bar:IsMouseOver()) and SHEET_BAR_STEADY_HOVER or SHEET_BAR_STEADY_IDLE
+        if ns.UnscrollableBars and ns.UnscrollableBars[bar] then alpha = 0 end
         if bar:GetAlpha() ~= alpha then bar:SetAlpha(alpha) end
     end
     for _, region in pairs({ area, bar, track, thumb, ... }) do
@@ -2329,7 +2333,9 @@ function ns.ForeverSteadyBar(bar, area, ...)
             if region:IsMouseClickEnabled() ~= clicks then region:SetMouseClickEnabled(clicks) end
         end
     end
+    GetFFD(bar).steadyBar = Update
     Update()
+    return Update
 end
 
 local function SkinSheetScroll(box, WSkin, nativeArt, fadeContent, hoverArea, steady, barTop)
@@ -3593,8 +3599,8 @@ local function HookEquipmentSkin(WSkin, sheet)
                 Paint(surface)
             end
             surface.layout()
-            -- Retain the center half of each icon.
-            if math.abs(icon:GetTexCoord() - 0.25) > 0.0001 then WSkin.SetIconCrop(icon, 0.25) end
+            local z = Zoom()
+            if math.abs(icon:GetTexCoord() - z) > 0.0001 then WSkin.SetIconCrop(icon, z) end
         end
         local area, grid = box.SelectedIconArea, popup.IconSelector
         local preview = area and area.SelectedIconButton
@@ -3651,6 +3657,7 @@ local function HookEquipmentSkin(WSkin, sheet)
             if preview then DressIcon(preview) end
             if grid and grid.ScrollBox then grid.ScrollBox:ForEachFrame(DressIcon) end
         end)
+        refreshEquipmentPickerIcons = refreshPickerIcons
         if grid and grid.ScrollBox then hooksecurefunc(grid.ScrollBox, "Update", refreshPickerIcons) end
         if preview and preview.SetIconTexture then hooksecurefunc(preview, "SetIconTexture", refreshPickerIcons) end
 

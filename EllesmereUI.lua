@@ -729,7 +729,7 @@ local ADDON_ROSTER = {
     { folder = "EllesmereUIAuraBuffReminders", display = "AuraBuff Reminders",   search_name = "EllesmereUI AuraBuff Reminders"      },
     { folder = "EllesmereUIQoL",               display = "Quality of Life",      search_name = "EllesmereUI Quality of Life"         },
     { folder = "EllesmereUIForeverEssentials", display = "Forever Essentials",   search_name = "EllesmereUI Forever Essentials"      },
-    { folder = "EllesmereUIBlizzardSkin",      display = "Blizzard Skins+",      search_name = "EllesmereUI Blizzard Skins+",      syncFolder = "EllesmereUIDragonRiding", syncDisplay = "Dragon Riding" },
+    { folder = "EllesmereUIBlizzardSkin",      display = "Blizzard Skins+",      search_name = "EllesmereUI Blizzard Skins+",      syncFolder = "EllesmereUIDragonRiding", syncDisplay = "Skyriding" },
     { folder = "EllesmereUIFriends",           display = "Friends List",         search_name = "EllesmereUI Friends List"            },
     { folder = "EllesmereUIMythicTimer",       display = "Mythic+ Tools",        search_name = "EllesmereUI Mythic+ Tools Timer"     },
     { folder = "EllesmereUIQuestTracker",      display = "Quest Tracker",        search_name = "EllesmereUI Quest Tracker"           },
@@ -741,6 +741,7 @@ local ADDON_ROSTER = {
     { folder = "EllesmereUIQuickdraw",         display = "Quickdraw",            search_name = "EllesmereUI Quickdraw"               },
     { folder = "EllesmereUIGroupFinder",       display = "Group Finder",         search_name = "EllesmereUI Group Finder Premade Groups" },
     { folder = "EllesmereUIPartyMode",         display = "Party Mode",           search_name = "EllesmereUI Party Mode",             alwaysLoaded = true },
+    { folder = "EllesmereUIWispAndRuin",       display = "Wisp & Ruin",          search_name = "EllesmereUI Wisp & Ruin Game",       alwaysLoaded = true },
     { folder = "EllesmereUISimpleLootCouncil", display = "Simple Loot Council",  search_name = "EllesmereUI Simple Loot Council Loot Council" },
 }
 
@@ -783,6 +784,7 @@ EllesmereUI.ADDON_GROUPS = {
             "EllesmereUIDataBars",
             "EllesmereUIQuickdraw",
             "EllesmereUIPartyMode",
+            "EllesmereUIWispAndRuin",
         },
     },
     {
@@ -854,13 +856,21 @@ EllesmereUI.FOREVER_ONLY_ADDONS = {
 -- held back (listed here, with the hold line in both its TOCs, and .pkgmeta
 -- ignoring it); to switch it on locally for the guild's raid tests, drop it
 -- here and drop the hold line from both TOCs.
+-- Wisp & Ruin is held back by its folder: the game's own addon folder stays
+-- out of the repository and out of every release, and its entry is added
+-- below the list wherever the client has no such addon. Its TOC is load on
+-- demand by design, not as a hold: the parent's resident file is what loads
+-- it, and that file stops at its top while the game is listed here.
 -- The Loadout Manager is no module any more (2026-11-17: a tab of AuraBuff
 -- Reminders); it stays listed so a copy of its old folder left in an AddOns
 -- folder by a tester build stays inert (its runtime returns on this list).
 EllesmereUI.HELD_BACK_ADDONS = {
-    EllesmereUISimpleLootCouncil = true,
     EllesmereUILoadoutManager = true, -- NOT a module (an AuraBuff Reminders tab): keeps an old tester folder inert
 }
+-- Added only where held, never as false: the list's readers count its keys.
+if not C_AddOns.DoesAddOnExist("EllesmereUIWispAndRuin") then
+    EllesmereUI.HELD_BACK_ADDONS.EllesmereUIWispAndRuin = true
+end
 -- The set the running client leaves out.
 do
     local hidden = {}
@@ -869,6 +879,8 @@ do
         hidden[folder] = true
     end
     for folder in pairs(EllesmereUI.HELD_BACK_ADDONS) do hidden[folder] = true end
+    -- Wisp & Ruin is the suite's alone: no standalone carries the game.
+    if IS_STANDALONE then hidden.EllesmereUIWispAndRuin = true end
     EllesmereUI._CLIENT_HIDDEN_ADDONS = hidden
 end
 -- The profile import/export checklists read the profile data map, which stays
@@ -3618,7 +3630,7 @@ end
 -------------------------------------------------------------------------------
 --  Slash commands
 -------------------------------------------------------------------------------
-EllesmereUI.VERSION = "10.0.9"
+EllesmereUI.VERSION = "10.2.3"
 
 -- Register this addon's version into a shared global table (taint-free at load time)
 if not _G._EUI_AddonVersions then _G._EUI_AddonVersions = {} end
@@ -3692,16 +3704,15 @@ end
 -- bottom of this block only runs it automatically if the first-install popup has already been shown in a prior session.
 EllesmereUI._RunConflictCheck = function()
     if _G._EUI_ConflictCheckRan then return end
-    -- 12.2 ACCESS [CooldownViewer items]: with 12.2 UNTAGGED [C_DamageMeter amounts], what this one-time
-    -- warning names. On the 12.2 PTR it comes first in this chain (after the intro popups, before any
-    -- conflict), once per account, while the Cooldown Manager or Damage Meters is loaded; its Okay
-    -- saves the flag and runs the check again. Delete the block once both modules work on 12.2.
+    -- 12.2 UNTAGGED [C_DamageMeter amounts]: what this one-time warning names. On the 12.2 PTR it
+    -- comes first in this chain (after the intro popups, before any conflict), once per account,
+    -- while Damage Meters is loaded; its Okay saves the flag and runs the check again. Delete the
+    -- block once Damage Meters works on 12.2.
     if EllesmereUI.IS_122 == true and not (EllesmereUIDB and EllesmereUIDB.ptr122WarningShown)
-       and C_AddOns and (C_AddOns.IsAddOnLoaded("EllesmereUICooldownManager")
-       or C_AddOns.IsAddOnLoaded("EllesmereUIDamageMeters")) then
+       and C_AddOns and C_AddOns.IsAddOnLoaded("EllesmereUIDamageMeters") then
         EllesmereUI:ShowConfirmPopup({
             title       = "PTR Warning",
-            message     = "EllesmereUI is still being updated for the 12.2 PTR. The errors have been fixed, but a lot of the Cooldown Manager's functionality is still broken, along with some other things such as the Damage Meters bar fills.\n\nI suggest disabling the Cooldown Manager and Damage Meters on the PTR until they are fixed.",
+            message     = "EllesmereUI is still being updated for the 12.2 PTR. The errors have been fixed, but some things are still broken, such as the Damage Meters bar fills.\n\nI suggest disabling Damage Meters on the PTR until they are fixed.",
             confirmText = "Okay",
             hideCancel  = true,
             modal       = true,
@@ -3930,10 +3941,11 @@ end
 C_Timer.After(2, function()
     if EllesmereUIDB and EllesmereUIDB.firstInstallPopupShown then
         -- Defer while any intro popup is still pending/open; each runs the conflict check itself
-        -- when dismissed (the 10.0, Kick Tracker and style choice popup files, plus the 12.1
-        -- launch video announcement in EllesmereUI_VideoGuides.lua).
+        -- when dismissed (the Simple Loot Council, 10.0, Kick Tracker and style choice popup
+        -- files, plus the 12.1 launch video announcement in EllesmereUI_VideoGuides.lua).
         if EllesmereUI._launchVideoIntroPending or EllesmereUI._kickTrackerIntroPending
-           or EllesmereUI._release10IntroPending or EllesmereUI._styleChoicePending then return end
+           or EllesmereUI._release10IntroPending or EllesmereUI._slcIntroPending
+           or EllesmereUI._styleChoicePending then return end
         EllesmereUI._RunConflictCheck()
     end
 end)
@@ -4024,6 +4036,7 @@ SlashCmdList.EUIRESETHINT = function()
             EllesmereUIDB.inlineCogTipSeen = nil
             EllesmereUIDB.cogSeen = nil
             EllesmereUIDB.appearanceNewSeen = nil
+            EllesmereUIDB.npElementEditorTipSeen = nil
         end
         EllesmereUI.Print(EllesmereUI.L("|cff00ff00[EllesmereUI]|r All hints reset. /reload to see them again."))
     end)
@@ -5163,6 +5176,11 @@ initFrame:SetScript("OnEvent", function(self, event)
                         local short = string.format("%s %d", ITEM_LEVEL_ABBR or "iLvl", ilvl) .. suffix
                         local cur = right:IsShown() and right:GetText() or nil
                         if cur and _isSecret and _isSecret(cur) then cur = "?" end
+                        -- Chat link tooltips: blank spacer keeps the text left of the close button.
+                        local close = tooltip.CloseButton
+                        if close and close.IsShown and close:IsShown() then
+                            short = short .. "|TInterface\\Common\\spacer:1:16|t"
+                        end
                         if not cur or cur == "" or cur == short then
                             right:SetText(short)
                             right:SetTextColor(r, g, b)

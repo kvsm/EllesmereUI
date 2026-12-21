@@ -30,9 +30,10 @@ local IS_122 = EllesmereUI.IS_122 == true
 --  Plays a sound the moment a spell becomes ready. Edge-detected with an arm
 --  flag (armed only while NOT ready, played + disarmed on the ready edge), so it
 --  never fires on login (already ready -> never armed), on a GCD end, or per
---  render tick. The expiry edge comes from Blizzard's TriggerAvailableAlert (see
---  HookCdReadyAvailableAlert): the client sends NO event when a cooldown runs
---  out. Cooldown/charge events drive arming/readiness/resets via the
+--  render tick. The client sends NO event when a cooldown runs out, so the expiry
+--  edge comes from Blizzard's TriggerAvailableAlert where the item has a Blizzard
+--  alert (HookCdReadyAvailableAlert) and from a Cooldown widget of ours fed the
+--  spell's own duration (PushCdReadyExpiry). Cooldown/charge events drive arming/readiness/resets via the
 --  WatchCdReadySoundIfEnabled set -- NEVER the SetDesaturated visual hook, which
 --  fires at repaint moments unrelated to the real cooldown where GetSpellCooldown
 --  can report a transient isActive=true/isOnGCD=false race that false-armed
@@ -88,9 +89,10 @@ end
 -- / charge race). Costs the sound on real cooldowns under ~1.6s (rare in CDM).
 local CD_READY_MIN_ARM = 1.6
 
--- Both drivers (Blizzard's available alert and the event fallback) can land on
--- the same cooldown end a frame apart -- one shared throttle keeps that single.
-local CD_READY_SOUND_GAP = 0.5
+-- One play per cooldown per spell: several frames can show one spell, and the
+-- alert/event drivers can land a GCD apart. Cleared by a new cooldown (cap: safety).
+local CD_READY_SOUND_GAP = 5
+local _cdReadyPlayedAt = {}
 
 -- Is the spell READY now? Charge spells: only at MAX charges (recharge not
 -- running). Non-charge: not on a real (non-GCD) cooldown. liveSid = resolved
@@ -139,18 +141,52 @@ end
 local function PlayCdReadySound(fd, key, liveSid, sid, bk, src)
     fd._cdReadyArmed = false
     local now = GetTime()
-    local last = fd._cdReadySoundAt
+    local last = _cdReadyPlayedAt[sid]
     if last and (now - last) < CD_READY_SOUND_GAP then return end
-    fd._cdReadySoundAt = now
+    _cdReadyPlayedAt[sid] = now
     local path = ns.FOCUSKICK_SOUND_PATHS and ns.FOCUSKICK_SOUND_PATHS[key]
     if path then PlaySoundFile(path, "Master") end
+end
+
+-- Expiry edge of our own: Blizzard runs TriggerAvailableAlert only for items with a
+-- Blizzard alert set. A Cooldown widget of ours at alpha 0 (shown, so it ticks), built
+-- once per icon by each user: the ready sound (below) and Hide Active State's grey
+-- (ArmHideActiveExpiry in HookDecorate). Charge spells keep the SPELL_UPDATE_CHARGES edge.
+local function NewCdExpiryWidget(onDone)
+    local w = CreateFrame("Cooldown", nil, UIParent)
+    w:SetSize(1, 1)
+    w:SetPoint("TOPLEFT")
+    w:SetAlpha(0)
+    w:EnableMouse(false)
+    w:SetDrawSwipe(false)
+    w:SetDrawEdge(false)
+    w:SetDrawBling(false)
+    w:SetHideCountdownNumbers(true)
+    w:SetScript("OnCooldownDone", onDone)
+    return w
+end
+
+local EvalCdReadySound
+local function PushCdReadyExpiry(frame, fd, liveSid, isCharge)
+    if not C_Spell.GetSpellCooldownDuration or isCharge then return end
+    local w = fd._cdReadyExpiry
+    if not w then
+        w = NewCdExpiryWidget(function() EvalCdReadySound(frame, fd) end)
+        fd._cdReadyExpiry = w
+    end
+    -- The spell's own cooldown, GCD left out: a widget fed the GCD could end at a GCD's
+    -- end, where the cooldown read is not to be trusted outside SPELL_UPDATE_COOLDOWN (a
+    -- GCD tail reads active and not on GCD). A reset is heard at its own
+    -- SPELL_UPDATE_COOLDOWN (the ready branch), and a zero duration clears the widget.
+    local dur = C_Spell.GetSpellCooldownDuration(liveSid, true)
+    if dur then w:SetCooldownFromDurationObject(dur, true) end
 end
 
 -- Shared evaluator (SPELL_UPDATE_COOLDOWN + SPELL_UPDATE_CHARGES via the
 -- WatchCdReadySoundIfEnabled set). Arms while not ready, plays + disarms on the
 -- ready edge, deferred one frame and re-confirmed so a charge/GCD-tail race
 -- cannot false-fire. Zero-cost on the feature flag. primeOnly: arm state only.
-local function EvalCdReadySound(frame, fd, primeOnly)
+function EvalCdReadySound(frame, fd, primeOnly)
     if not ns._cdmAnyCdReadySound then return end
     if not fd then return end
     if fd._isProcessingOverride then return end
@@ -184,9 +220,19 @@ local function EvalCdReadySound(frame, fd, primeOnly)
     end
     if not CdReadyIsReady(liveSid) then
         -- On cooldown (or a charge spell below max): arm.
+        local same = fd._cdReadyArmed and fd._cdReadyArmedSid == sid2
         if not fd._cdReadyArmed then fd._cdReadyArmedAt = GetTime() end
         fd._cdReadyArmed = true
         fd._cdReadyArmedSid = sid2
+        -- A cooldown runs (the read above: active and not the GCD alone, or a charge
+        -- spell below max): the next ready edge may play. Cleared on every arm, never on
+        -- a second read of isOnGCD, which the docs allow to be nil.
+        _cdReadyPlayedAt[sid2] = nil
+        -- A prime (the appearance restyle, up to five a second in combat) pushes only an
+        -- icon it arms now; SPELL_UPDATE_COOLDOWN re-pushes a running one.
+        if not (primeOnly and same) then
+            PushCdReadyExpiry(frame, fd, liveSid, CdReadyIsChargeSpell(liveSid))
+        end
     elseif fd._cdReadyArmed and not primeOnly and CdReadyIsReady(liveSid, true) then
         if fd._cdReadyArmedSid ~= sid2 then
             -- Spell on this frame changed since arming (spec/talent swap); stale arm.
@@ -227,11 +273,12 @@ local function EvalCdReadySound(frame, fd, primeOnly)
     end
 end
 
--- PRIMARY driver for non-charge spells: Blizzard's "cooldown just became
--- available" edge. The client dispatches NO event on cooldown expiry;
--- TriggerAvailableAlert simulates the final SPELL_UPDATE_COOLDOWN from the
+-- Expiry driver for non-charge spells whose item has a Blizzard alert set: Blizzard's
+-- "cooldown just became available" edge. The client dispatches NO event on cooldown
+-- expiry; TriggerAvailableAlert simulates the final SPELL_UPDATE_COOLDOWN from the
 -- viewer's OnUpdate against the real endTime (riding SPELL_UPDATE_COOLDOWN alone
--- never sees the expiry). Post-hooking the alert is the same taint-safe idiom as
+-- never sees the expiry). Without a Blizzard alert the item never runs it, and our
+-- own widget (PushCdReadyExpiry) gives the edge. Post-hooking the alert is the same taint-safe idiom as
 -- EnsureBuffSoundHook on TriggerAuraAppliedAlert: no secret duration read, lands
 -- on the exact frame. Charge spells stay with the SPELL_UPDATE_CHARGES watcher:
 -- this alert fires on the FIRST charge, but CDM readiness means back at MAX.
@@ -272,7 +319,8 @@ end
 -- evaluated on SPELL_UPDATE_COOLDOWN + SPELL_UPDATE_CHARGES (refill to max),
 -- reading isActive/isOnGCD once state settles: covers arming, charge readiness
 -- and cooldown RESETS. The expiry edge belongs to the available-alert hook above
--- (this pass backs it up between GCDs); there is NO SetDesaturated driver.
+-- and the widget of PushCdReadyExpiry (this pass backs them up between GCDs);
+-- there is NO SetDesaturated driver.
 function ns.WatchCdReadySoundIfEnabled(frame)
     if not frame then return end
     local fd = hookFrameData[frame]
@@ -730,8 +778,20 @@ end
 -- while rage / energy / mana is short, and power ticks never flip the answer.
 -- IsSpellUsable returns plain booleans on every client. requirePower (a Bar
 -- Glow's Require Resource) counts missing power as unavailable too.
+--
+-- ns.CdmIsSpellUsable is the game's answer, except for a spell the game reads
+-- usable while it can do nothing: WoW Forever's Fire Nova with no Fire totem
+-- down (EUI_CDM_ForeverFireNova.lua defines ns.CdmTotemBlocked; nil on every
+-- other client and class). The module's usability reads of a cooldown spell
+-- go through it.
+function ns.CdmIsSpellUsable(liveSid)
+    local blocked = ns.CdmTotemBlocked
+    if blocked and blocked(liveSid) then return false, false end
+    return C_Spell.IsSpellUsable(liveSid)
+end
+
 function ns.CdmSpellNotUsable(liveSid, requirePower)
-    local usable, noPower = C_Spell.IsSpellUsable(liveSid)
+    local usable, noPower = ns.CdmIsSpellUsable(liveSid)
     if requirePower then return not usable end
     return not (usable or noPower)
 end
@@ -1384,7 +1444,7 @@ end
 do
     local watch = setmetatable({}, { __mode = "k" })  -- icon frame -> the spell ID it was watched with
     local eventFrame, flushFrame
-    local usableOn, formOn, auraOn, stanceOn, unitAuraOn = false, false, false, false, false
+    local usableOn, formOn, auraOn, stanceOn, unitAuraOn, shapeshiftOn = false, false, false, false, false, false
     -- Hidden Until Castable: icon frame -> its last "cannot cast" answer, and
     -- the icons whose answer flipped since the last pass.
     local powerWatch = setmetatable({}, { __mode = "k" })
@@ -1456,12 +1516,18 @@ do
             -- page; the form's own aura returning still fires UNIT_AURA. In an
             -- unchanged form only an exception aura counts, while auraOn.
             if form then
-                eventFrame:RegisterEvent("UPDATE_SHAPESHIFT_FORM")
                 eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
             else
-                eventFrame:UnregisterEvent("UPDATE_SHAPESHIFT_FORM")
                 eventFrame:UnregisterEvent("PLAYER_REGEN_ENABLED")
             end
+        end
+        -- A form change: Hidden Outside Form/Stance, and the stance bar (a
+        -- druid's Humanoid Form, and forms with no page, turn no page).
+        local shapeshift = form or stanceOn
+        if shapeshift ~= shapeshiftOn then
+            shapeshiftOn = shapeshift
+            if shapeshift then eventFrame:RegisterEvent("UPDATE_SHAPESHIFT_FORM")
+            else eventFrame:UnregisterEvent("UPDATE_SHAPESHIFT_FORM") end
         end
         -- The stance bar too, for a WoW Forever druid (ns.CdmStanceBarFormAura).
         local unitAura = form or (stanceOn and ns.CdmStanceBarFormAura == true)
@@ -1605,6 +1671,15 @@ do
     function ns.CdmFormWatchStale()
         for frame in pairs(watch) do watch[frame] = true end
     end
+
+    -- A usability edge the game sends no event for (WoW Forever's Fire Nova as
+    -- its Fire totem comes or goes, EUI_CDM_ForeverFireNova.lua): one full
+    -- pass, as SPELL_UPDATE_USABLE queues, while an icon runs a usable mode.
+    function ns.CdmUsableEdge()
+        if not (flushFrame and usableOn) then return end
+        flushFrame.full = true
+        flushFrame:Show()
+    end
 end
 
 -------------------------------------------------------------------------------
@@ -1714,7 +1789,7 @@ local function ApplyResourceTint(frame, fd, fromBlizzard)
     if C_SpellBook and C_SpellBook.FindSpellOverrideByID then
         liveSid = C_SpellBook.FindSpellOverrideByID(sid) or sid
     end
-    local usable, noPower = C_Spell.IsSpellUsable(liveSid)
+    local usable, noPower = ns.CdmIsSpellUsable(liveSid)
     if issecretvalue and (issecretvalue(usable) or issecretvalue(noPower)) then return end
     if want then
         if noPower then
@@ -1733,6 +1808,69 @@ local function ApplyResourceTint(frame, fd, fromBlizzard)
     end
 end
 ns.CdmApplyResourceTint = ApplyResourceTint
+
+-------------------------------------------------------------------------------
+--  A spell the game reads usable while it can do nothing (ns.CdmTotemBlocked:
+--  WoW Forever's Fire Nova with no Fire totem down). Blizzard's tint
+--  (RefreshIconColor) asks the game alone and draws the icon ready, so the
+--  icon texture gets a post-hook (ns.CdmTotemTintHook, once per icon, from
+--  EUI_CDM_ForeverFireNova.lua's placement pass) that paints Blizzard's grey
+--  over every write while the spell is blocked, Blizzard's red still winning
+--  out of range. ns.CdmTotemTintPaint paints the icon again when the answer
+--  flips: grey, or Blizzard's own rule (then Ignore Resource Cost's). WoW
+--  Forever only, so never on 12.2's refusing items. Our own frames paint
+--  theirs (ns.PaintCustomSpellTint, through ns.CdmIsSpellUsable).
+-------------------------------------------------------------------------------
+local function TotemTintSid(frame)
+    local fc = _ecmeFC[frame]
+    local sid = fc and fc.spellID
+    if not sid then return nil end
+    if C_SpellBook and C_SpellBook.FindSpellOverrideByID then
+        sid = C_SpellBook.FindSpellOverrideByID(sid) or sid
+    end
+    return sid
+end
+
+local function PaintTotemTint(frame, fd, tex, base)
+    fd._totemTintBusy = true
+    PaintIconTint(frame, fd, tex, base)
+    fd._totemTintBusy = false
+end
+
+-- Returns true when this call installed the hook (the caller paints once).
+function ns.CdmTotemTintHook(frame)
+    local fd = hookFrameData[frame]
+    local tex = fd and fd.tex
+    if not tex or fd._totemTintHooked or fd._isBuffViewerFrame then return false end
+    fd._totemTintHooked = true
+    -- Pooled items move to other spells: the spell is read at every write.
+    hooksecurefunc(tex, "SetVertexColor", function()
+        if fd._totemTintBusy then return end
+        local blocked, sid = ns.CdmTotemBlocked, TotemTintSid(frame)
+        if blocked and sid and blocked(sid) then
+            local _, _, grey = ResColors()
+            PaintTotemTint(frame, fd, tex, grey)
+        end
+    end)
+    return true
+end
+
+-- ns.CdmTotemGated(spellID): the spell is one the rule can block (same file).
+function ns.CdmTotemTintPaint(frame)
+    local fd = hookFrameData[frame]
+    local tex = fd and fd.tex
+    local blocked, gated, sid = ns.CdmTotemBlocked, ns.CdmTotemGated, TotemTintSid(frame)
+    if not (tex and fd._totemTintHooked and blocked and gated and sid and gated(sid)) then return end
+    local _, power, grey = ResColors()
+    if blocked(sid) then
+        PaintTotemTint(frame, fd, tex, grey)
+        return
+    end
+    local usable, noPower = C_Spell.IsSpellUsable(sid)
+    if issecretvalue and (issecretvalue(usable) or issecretvalue(noPower)) then return end
+    PaintTotemTint(frame, fd, tex, usable and RES_WHITE or (noPower and power or grey))
+    ApplyResourceTint(frame, fd)
+end
 
 
 -------------------------------------------------------------------------------
@@ -1892,5 +2030,5 @@ ns.ApplyOnlyNumbers = ApplyOnlyNumbers
 I._smHookedIcons, I.ApplyCustomIcon = _smHookedIcons, ApplyCustomIcon
 I.ApplyOnlyNumbers, I.ArmCdStateEval = ApplyOnlyNumbers, ArmCdStateEval
 I.SwiftmendEnabled, I.TryHookSwiftmend = SwiftmendEnabled, TryHookSwiftmend
-I.ApplyResourceTint = ApplyResourceTint
+I.ApplyResourceTint, I.NewCdExpiryWidget = ApplyResourceTint, NewCdExpiryWidget
 I.broken = false

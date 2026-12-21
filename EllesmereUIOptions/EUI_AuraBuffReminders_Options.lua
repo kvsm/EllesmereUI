@@ -1355,15 +1355,8 @@ initFrame:SetScript("OnEvent", function(self)
     local function DressTrackedSlot(rgn, key, texture, classKey, onRemove)
         local PPx = EllesmereUI.PanelPP
         local lbl = rgn._label
-        if lbl then
-            local ico = rgn:CreateTexture(nil, "ARTWORK")
-            ico:SetSize(22, 22)
-            ico:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-            ico:SetTexture(texture)
-            PPx.Point(ico, "LEFT", rgn, "LEFT", 20, 0)
-            lbl:ClearAllPoints()
-            PPx.Point(lbl, "LEFT", ico, "RIGHT", 8, 0)
-        end
+        local setIcon = EllesmereUI.RowLabelIcon(rgn)
+        if setIcon then setIcon(texture) end
         local items = { { key = "_remove", label = "Remove", isTopAction = true, undo = true,
             onClick = function() onRemove(key) end } }
         local classes = EllesmereUI.ForeverClasses()
@@ -1489,7 +1482,7 @@ initFrame:SetScript("OnEvent", function(self)
 
     -- first / dressFirst: the slot that opens the rows (the Elixirs row), so
     -- Add Custom Consumable fills its right half.
-    local function BuildForeverCustomConsumableRows(parent, y, first, dressFirst)
+    local function BuildForeverCustomConsumableRows(parent, y)
         local f = FDB()
         local entries = f and f.customConsumables
         local lead = { type="input", text="Add Custom Consumable", inputStyle="popup",
@@ -1502,7 +1495,7 @@ initFrame:SetScript("OnEvent", function(self)
                 fo.customConsumables = fo.customConsumables or {}
                 AddCustomConsumableToList(fo.customConsumables, text)
             end }
-        local n = 2 + (entries and #entries or 0)
+        local n = 1 + (entries and #entries or 0)
         local W = EllesmereUI.Widgets
         local function FindEntry(itemID)
             local fo = FDB()
@@ -1523,9 +1516,8 @@ initFrame:SetScript("OnEvent", function(self)
                 tooltip="Reminds you when this consumable's buff is missing, for the ticked classes." }
         end
         local function SlotAt(k)
-            if k == 1 then return first end
-            if k == 2 then return lead end
-            local entry = entries and entries[k - 2]
+            if k == 1 then return lead end
+            local entry = entries and entries[k - 1]
             return entry and Slot(entry) or EllesmereUI.BlankRowCfg()
         end
         local function Remove(itemID)
@@ -1609,10 +1601,9 @@ initFrame:SetScript("OnEvent", function(self)
         end
         for k = 1, n, 2 do
             local row, h = W:DualRow(parent, y, SlotAt(k), SlotAt(k + 1))
-            if k == 1 then dressFirst(row._leftRegion) end
             if entries then
-                DressSlot(row._leftRegion, entries[k - 2])
-                DressSlot(row._rightRegion, entries[k - 1])
+                DressSlot(row._leftRegion, entries[k - 1])
+                DressSlot(row._rightRegion, entries[k])
             end
             y = y - h
         end
@@ -2358,6 +2349,101 @@ initFrame:SetScript("OnEvent", function(self)
         _, h = W:Spacer(parent, y, 20);  y = y - h
 
         -----------------------------------------------------------------------
+        --  RAID BUFF OVERVIEW section (retail)
+        -----------------------------------------------------------------------
+        if not FOREVER then
+            local function ODB() local p = DB(); return p and p.raidOverview end
+            local function OverviewOff() local o = ODB(); return not (o and o.enabled) end
+            local OVERVIEW_TIP = "Enable Raid Buff Overview"
+            local overviewHdr
+            overviewHdr, h = W:SectionHeader(parent, "RAID BUFF OVERVIEW", y);  y = y - h
+            EllesmereUI.BuildSectionUnlockJump(overviewHdr, { key = "EABR_RaidBuffOverview",
+                disabled = OverviewOff, disabledTooltip = OVERVIEW_TIP })
+            _, h = W:DualRow(parent, y,
+                { type="toggle", text="Enable Raid Buff Overview",
+                  tooltip="Shows each raid buff with how many group members have it. Updates out of combat. Move it in Unlock Mode.",
+                  getValue=function() local o = ODB(); return o and o.enabled == true end,
+                  setValue=function(v)
+                      local o = ODB(); if not o then return end
+                      o.enabled = v
+                      RefreshAll()
+                      EllesmereUI:RefreshPage()
+                  end },
+                { type="dropdown", text="Show In",
+                  values={ raid="Raid Only", group="Party and Raid", always="Always" },
+                  order={ "raid", "group", "always" },
+                  disabled=OverviewOff, disabledTooltip=OVERVIEW_TIP,
+                  getValue=function() local o = ODB(); return o and o.showIn or "group" end,
+                  setValue=function(v) local o = ODB(); if o then o.showIn = v; RefreshAll() end end }
+            );  y = y - h
+            _, h = W:DualRow(parent, y,
+                { type="slider", text="Icon Size", min=16, max=64, step=1,
+                  disabled=OverviewOff, disabledTooltip=OVERVIEW_TIP,
+                  getValue=function() local o = ODB(); return o and o.iconSize or 32 end,
+                  setValue=function(v) local o = ODB(); if o then o.iconSize = v; RefreshAll() end end },
+                { type="toggle", text="Hide in Combat",
+                  tooltip="Off keeps the last counts on screen, dimmed.",
+                  disabled=OverviewOff, disabledTooltip=OVERVIEW_TIP,
+                  getValue=function() local o = ODB(); return o and o.hideInCombat == true end,
+                  setValue=function(v) local o = ODB(); if o then o.hideInCombat = v; RefreshAll() end end }
+            );  y = y - h
+            _, h = W:DualRow(parent, y,
+                { type="toggle", text="Hide Complete Buffs",
+                  tooltip="Hides a buff once everyone has it.",
+                  disabled=OverviewOff, disabledTooltip=OVERVIEW_TIP,
+                  getValue=function() local o = ODB(); return o and o.hideComplete == true end,
+                  setValue=function(v) local o = ODB(); if o then o.hideComplete = v; RefreshAll() end end },
+                { type="toggle", text="Show Unavailable Buffs",
+                  tooltip="Also shows buffs no one in the group can cast, dimmed.",
+                  disabled=OverviewOff, disabledTooltip=OVERVIEW_TIP,
+                  getValue=function() local o = ODB(); return o and o.showUnavailable == true end,
+                  setValue=function(v) local o = ODB(); if o then o.showUnavailable = v; RefreshAll() end end }
+            );  y = y - h
+            local countRow
+            countRow, h = W:DualRow(parent, y,
+                { type="dropdown", text="Count Text",
+                  values={ below="Below Icon", center="Centered" }, order={ "below", "center" },
+                  disabled=OverviewOff, disabledTooltip=OVERVIEW_TIP,
+                  getValue=function() local o = ODB(); return o and o.countPos or "below" end,
+                  setValue=function(v) local o = ODB(); if o then o.countPos = v; RefreshAll() end end },
+                EllesmereUI.BlankRowCfg()
+            );  y = y - h
+            do
+                local fontValues, fontOrder = EllesmereUI.BuildFontDropdownData()
+                EllesmereUI.BuildInlineCog(countRow._leftRegion, {
+                    title = "Count Text Settings",
+                    disabled = OverviewOff,
+                    disabledTooltip = OVERVIEW_TIP,
+                    rows = {
+                        { type="dropdown", label="Font",
+                          values=fontValues, order=fontOrder,
+                          get=function() local o = ODB(); return (o and o.countFont) or "__global" end,
+                          set=function(v) local o = ODB(); if o then o.countFont = (v ~= "__global") and v or nil; RefreshAll() end end },
+                        { type="slider", label="Text Size", min=6, max=30, step=1,
+                          get=function() return _G._EABR_OverviewCountSize() end,
+                          set=function(v) local o = ODB(); if o then o.countSize = v; RefreshAll() end end },
+                        { type="slider", label="X Offset", min=-50, max=50, step=1,
+                          get=function() local o = ODB(); return o and o.countX or 0 end,
+                          set=function(v) local o = ODB(); if o then o.countX = v; RefreshAll() end end },
+                        { type="slider", label="Y Offset", min=-50, max=50, step=1,
+                          get=function() local o = ODB(); return o and o.countY or 0 end,
+                          set=function(v) local o = ODB(); if o then o.countY = v; RefreshAll() end end },
+                        { type="colorpicker", label="Complete Color",
+                          get=function() local c = ODB().colorFull; return c.r, c.g, c.b end,
+                          set=function(r, g, b) local o = ODB(); if o then o.colorFull = { r = r, g = g, b = b }; RefreshAll() end end },
+                        { type="colorpicker", label="Partial Color",
+                          get=function() local c = ODB().colorPart; return c.r, c.g, c.b end,
+                          set=function(r, g, b) local o = ODB(); if o then o.colorPart = { r = r, g = g, b = b }; RefreshAll() end end },
+                        { type="colorpicker", label="Missing Color",
+                          get=function() local c = ODB().colorNone; return c.r, c.g, c.b end,
+                          set=function(r, g, b) local o = ODB(); if o then o.colorNone = { r = r, g = g, b = b }; RefreshAll() end end },
+                    },
+                })
+            end
+            _, h = W:Spacer(parent, y, 20);  y = y - h
+        end
+
+        -----------------------------------------------------------------------
         --  WoW Forever sections: on that client the rest of the page.
         --  SELF BUFFS: Mage Armors or Class Buffs | Weapon Imbues, Gathering
         --  Tracking | Find Treasure, then the custom spells and spell groups.
@@ -2531,8 +2617,14 @@ initFrame:SetScript("OnEvent", function(self)
 
             -- Class Buffs: one checkbox per buff of the class (ticked: its own
             -- default until picked, EABR.FvClassBuffOn)
-            if classBuffs and not EllesmereUI._prebuilding then
-                local items, byKey = {}, {}
+            if classBuffs then
+                local items, byKey, treeRows = {}, {}, {}
+                local _, _, trees = EllesmereUI.ForeverTalentTrees(nil, true)
+                local treeItems = {}
+                for i, tree in ipairs(trees or {}) do
+                    treeItems[i] = { key = i, label = tree.name, fixed = true,
+                        tooltip = "Hides the reminder while an unticked tree has the most points." }
+                end
                 for _, b in ipairs(classBuffs) do
                     local text, tip
                     if b.label then
@@ -2551,6 +2643,21 @@ initFrame:SetScript("OnEvent", function(self)
                     end
                     items[#items + 1] = { key = b.key, label = text, tooltip = tip }
                     byKey[b.key] = b
+                    local key = b.key
+                    treeRows[#treeRows + 1] = { type="reordercheck", label=text, ddWidth=160, undo=true,
+                      items=treeItems,
+                      get=function(i)
+                          local f = FDB(); local t = f and f.classBuffTrees and f.classBuffTrees[key]
+                          return not (t and t[i] == false)
+                      end,
+                      set=function(i, v)
+                          local f = FDB(); if not f then return end
+                          f.classBuffTrees = f.classBuffTrees or {}
+                          local t = f.classBuffTrees[key] or {}
+                          if v then t[i] = nil else t[i] = false end
+                          f.classBuffTrees[key] = next(t) ~= nil and t or nil
+                          RefreshAll()
+                      end }
                 end
                 if class == "HUNTER" then
                     items[#items + 1] = { key = "hunterTracking", label = "Target Tracking",
@@ -2558,32 +2665,42 @@ initFrame:SetScript("OnEvent", function(self)
                     items[#items + 1] = { key = "huntersMark", label = _G._EABR_SpellName(1130, "Hunter's Mark"),
                         tooltip = "Only out of combat." }
                 end
-                local isOn = _G._EABR_FvClassBuffOn
                 local rgn = selfRegions[classIdx]
-                local cbDD, cbDDRefresh = EllesmereUI.BuildVisOptsCBDropdown(
-                    rgn, 170, rgn:GetFrameLevel() + 2, items,
-                    function(key)
-                        local f = FDB()
-                        if key == "hunterTracking" then return f and f.hunterTracking == true end
-                        if key == "huntersMark" then return f and f.huntersMark == true end
-                        return isOn(byKey[key], f and f.classBuffPicks)
-                    end,
-                    function(key, v)
-                        local f = FDB(); if not f then return end
-                        if key == "hunterTracking" then
-                            f.hunterTracking = v and true or false
-                        elseif key == "huntersMark" then
-                            f.huntersMark = v and true or false
-                        else
-                            f.classBuffPicks = f.classBuffPicks or {}
-                            f.classBuffPicks[key] = v and true or false
-                        end
-                        RefreshAll()
-                    end, nil, nil, nil, nil, nil, { undo = true })
-                EllesmereUI.PanelPP.Point(cbDD, "RIGHT", rgn, "RIGHT", -20, 0)
-                rgn._control = cbDD
-                rgn._lastInline = nil
-                EllesmereUI.RegisterWidgetRefresh(cbDDRefresh)
+                if not EllesmereUI._prebuilding then
+                    local isOn = _G._EABR_FvClassBuffOn
+                    local cbDD, cbDDRefresh = EllesmereUI.BuildVisOptsCBDropdown(
+                        rgn, 170, rgn:GetFrameLevel() + 2, items,
+                        function(key)
+                            local f = FDB()
+                            if key == "hunterTracking" then return f and f.hunterTracking == true end
+                            if key == "huntersMark" then return f and f.huntersMark == true end
+                            return isOn(byKey[key], f and f.classBuffPicks)
+                        end,
+                        function(key, v)
+                            local f = FDB(); if not f then return end
+                            if key == "hunterTracking" then
+                                f.hunterTracking = v and true or false
+                            elseif key == "huntersMark" then
+                                f.huntersMark = v and true or false
+                            else
+                                f.classBuffPicks = f.classBuffPicks or {}
+                                f.classBuffPicks[key] = v and true or false
+                            end
+                            RefreshAll()
+                        end, nil, nil, nil, nil, nil, { undo = true })
+                    EllesmereUI.PanelPP.Point(cbDD, "RIGHT", rgn, "RIGHT", -20, 0)
+                    rgn._control = cbDD
+                    rgn._lastInline = nil
+                    EllesmereUI.RegisterWidgetRefresh(cbDDRefresh)
+                end
+
+                if treeItems[1] then
+                    EllesmereUI.BuildInlineCog(rgn, {
+                        title = "Class Buff Conditions",
+                        rows = treeRows,
+                        minWidth = 320,
+                    })
+                end
             end
 
             y = BuildForeverCustomRows(parent, y,
@@ -2695,8 +2812,52 @@ initFrame:SetScript("OnEvent", function(self)
             end
 
             local elixirs = ElixirsSlot()
-            y = BuildForeverCustomConsumableRows(parent, y, elixirs,
-                function(rgn) DressElixirsSlot(rgn, class, elixirs) end)
+            local elixirsRow
+            elixirsRow, h = W:DualRow(parent, y, elixirs,
+                WeaponToggle("Flask", "Click the icon to drink one from your bags.", "flask"))
+            y = y - h
+            DressElixirsSlot(elixirsRow._leftRegion, class, elixirs)
+            do
+                local flasks = _G._EABR_FV_FLASKS or {}
+                local values, order = { auto = "Auto", off = "Off" }, { "auto", "off" }
+                for _, fl in ipairs(flasks) do
+                    values[fl.key] = C_Item.GetItemNameByID(fl.item) or fl.name
+                    order[#order + 1] = fl.key
+                end
+                local rows = {
+                    { type="dropdown", label="Flask", values=values, order=order, ddWidth=220,
+                      tooltip="Auto drinks the first flask you carry.",
+                      get=function()
+                          local f = FDB(); local t = f and f.flaskByClass
+                          return t and t[class] or "auto"
+                      end,
+                      set=function(v)
+                          local f = FDB(); if not f then return end
+                          f.flaskByClass = f.flaskByClass or {}
+                          f.flaskByClass[class] = v ~= "auto" and v or nil
+                          RefreshAll()
+                      end },
+                    { type="toggle", label="Hide When None in Bags",
+                      tooltip="Off: a flask you do not carry still shows, greyed out.",
+                      get=function() local f = FDB(); return not f or f.flaskHideNoItem ~= false end,
+                      set=function(v) local f = FDB(); if f then f.flaskHideNoItem = v; RefreshAll() end end },
+                    { type="slider", label="Show Below (Minutes)", min=0, max=30, step=1,
+                      tooltip="0 = only once it has run out.",
+                      get=function() local f = FDB(); return f and f.flaskShowBelow or 0 end,
+                      set=function(v) local f = FDB(); if f then f.flaskShowBelow = v; RefreshAll() end end },
+                }
+                CustomConditionCogRows(rows,
+                    function() local f = FDB(); return f and f.flaskCondition end,
+                    function(field, val) SetForeverCondField("flaskCondition", field, val) end)
+                EllesmereUI.BuildInlineCog(elixirsRow._rightRegion, {
+                    title = "Flask",
+                    disabled = function() local f = FDB(); return not (f and f.flask == true) end,
+                    disabledTooltip = "Flask",
+                    minWidth = 320,
+                    rows = rows,
+                })
+            end
+            y = BuildForeverCustomConsumableRows(parent, y)
 
             -- No preview header here, so no click-to-scroll mappings to wire.
             return math.abs(y)

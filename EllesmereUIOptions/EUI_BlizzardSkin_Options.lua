@@ -1372,20 +1372,40 @@ initFrame:SetScript("OnEvent", function(self)
                       })
                   end
               end }
-
+        local vehicleLeaveCfg =
+            { type="toggle", text="Reskin Vehicle Leave Button", undoReload=true,
+              tooltip="The button that leaves a vehicle or ends a taxi flight.",
+              getValue=function()
+                  return EllesmereUIDB and EllesmereUIDB.reskinVehicleLeaveButton == true
+              end,
+              setValue=function(v)
+                  if not EllesmereUIDB then EllesmereUIDB = {} end
+                  EllesmereUIDB.reskinVehicleLeaveButton = v and true or false
+                  if v and EllesmereUI._VehicleLeaveInstall then EllesmereUI._VehicleLeaveInstall() end
+                  if not v then
+                      EllesmereUI:ShowConfirmPopup({
+                          title       = "Reload Required",
+                          message     = "Disabling the vehicle leave button reskin requires a UI reload to restore Blizzard's default style.",
+                          confirmText = "Reload Now",
+                          cancelText  = "Later",
+                          reload      = true,
+                      })
+                  end
+              end }
         -- The regions the inline controls below sit on, whichever slot their
         -- toggle took.
         local hudRow, queueRow, widgetRgn, queueRgn, timerRgn
         if extraCfg then
             hudRow, h = W:DualRow(parent, y, widgetCfg, extraCfg);  y = y - h
             queueRow, h = W:DualRow(parent, y, queueCfg, timerCfg);  y = y - h
-            _, h = W:DualRow(parent, y, timerBarsCfg, EllesmereUI.BlankRowCfg());  y = y - h
+            _, h = W:DualRow(parent, y, timerBarsCfg, vehicleLeaveCfg);  y = y - h
             widgetRgn = hudRow and hudRow._leftRegion
             queueRgn = queueRow and queueRow._leftRegion
             timerRgn = queueRow and queueRow._rightRegion
         else
             hudRow, h = W:DualRow(parent, y, widgetCfg, queueCfg);  y = y - h
             queueRow, h = W:DualRow(parent, y, timerCfg, timerBarsCfg);  y = y - h
+            _, h = W:DualRow(parent, y, vehicleLeaveCfg, EllesmereUI.BlankRowCfg());  y = y - h
             widgetRgn = hudRow and hudRow._leftRegion
             queueRgn = hudRow and hudRow._rightRegion
             timerRgn = queueRow and queueRow._leftRegion
@@ -2642,6 +2662,140 @@ initFrame:SetScript("OnEvent", function(self)
         return y
     end
 
+    local function BuildProfessionsContent(parent, y)
+        local W = EllesmereUI.Widgets
+        local _, h
+        -- Profession Tabs runs only while this card is skinned.
+        local function themedOff()
+            return EllesmereUIDB and EllesmereUIDB.reskinProfessions == false
+        end
+        local function tabsUnavailable()
+            if themedOff() then return "Profession Crafting" end
+            if EllesmereUI.PadGamepadUI() then return "This option does not work with the Gamepad interface style." end
+        end
+        _, h = WSCardSection(parent, "PROFESSION CRAFTING OPTIONS", y);  y = y - h
+        local forever = EllesmereUI.IS_FOREVER == true
+        local row
+        -- Recipe Rows: one checkbox dropdown over the recipe rows' icon and
+        -- skill-up chance, each its own key (shown unless false), applied to
+        -- the open window at once.
+        local function rowsOff()
+            return tabsUnavailable() ~= nil or (EllesmereUIDB and EllesmereUIDB.professionTabs == false) or false
+        end
+        local function rowsTip() return tabsUnavailable() or "Profession Tabs" end
+        local recipeRows = { type="dropdown", text="Recipe Rows",
+            tooltip="What each recipe in the profession window's lists shows.",
+            disabled=rowsOff, disabledTooltip=rowsTip,
+            values={ __placeholder="..." }, order={ "__placeholder" },
+            getValue=function() return "__placeholder" end, setValue=function() end }
+        local function AttachRecipeRows(dualRow)
+            if EllesmereUI._prebuilding then return end
+            local rgn = dualRow._rightRegion
+            if rgn._control then rgn._control:Hide() end
+            local dd, refresh = EllesmereUI.BuildVisOptsCBDropdown(rgn, 220, rgn:GetFrameLevel() + 2,
+                {
+                    { key="professionRowIcons", label="Recipe Icon" },
+                    { key="professionRowChance", label="Skill-Up Chance",
+                      tooltip="The chance of a skill point from one craft, in the recipe's difficulty color." },
+                },
+                function(key) return not (EllesmereUIDB and EllesmereUIDB[key] == false) end,
+                function(key, v)
+                    if not EllesmereUIDB then EllesmereUIDB = {} end
+                    -- Off saved as false, on as unset (never an and/or: false falls through it).
+                    if v then EllesmereUIDB[key] = nil else EllesmereUIDB[key] = false end
+                    if EllesmereUI._refreshProfessionRows then EllesmereUI._refreshProfessionRows() end
+                end,
+                nil, nil, nil, nil, nil,
+                { undo = true, disabled = rowsOff, disabledTooltip = rowsTip })
+            EllesmereUI.PanelPP.Point(dd, "RIGHT", rgn, "RIGHT", -20, 0)
+            rgn._control = dd
+            rgn._lastInline = nil
+            EllesmereUI.RegisterWidgetRefresh(refresh)
+        end
+        -- Unlearned Sort: the order of the Unlearned list, which only WoW
+        -- Forever has (retail's own recipe list shows unlearned recipes).
+        -- Retail's first row takes Recipe Rows in its place.
+        local unlearnedSort = recipeRows
+        if forever then
+            unlearnedSort = { type="dropdown", text="Unlearned Sort",
+              tooltip="The order of the Unlearned list beside the profession window.",
+              disabled=function()
+                  return tabsUnavailable() ~= nil or (EllesmereUIDB and EllesmereUIDB.professionTabs == false) or false
+              end,
+              disabledTooltip=function() return tabsUnavailable() or "Profession Tabs" end,
+              values={ level="Skill Level", name="Name", category="Category" },
+              order={ "level", "name", "category" },
+              getValue=function() return (EllesmereUIDB and EllesmereUIDB.professionUnlearnedSort) or "level" end,
+              setValue=function(v)
+                  if not EllesmereUIDB then EllesmereUIDB = {} end
+                  EllesmereUIDB.professionUnlearnedSort = v
+                  if EllesmereUI._refreshProfessionUnlearned then EllesmereUI._refreshProfessionUnlearned() end
+              end }
+        end
+        row, h = W:DualRow(parent, y,
+            { type="toggle", text="Profession Tabs", undoReload=true,
+              tooltip="Restyles the profession window: profession tabs, recipe icons with quality colors and skill-up chance, a skill-up panel under the recipe, and Most profitable and Unlearned lists.",
+              disabled=function() return tabsUnavailable() ~= nil end,
+              disabledTooltip=tabsUnavailable,
+              getValue=function()
+                  return not (EllesmereUIDB and EllesmereUIDB.professionTabs == false)
+              end,
+              setValue=function(v)
+                  if not EllesmereUIDB then EllesmereUIDB = {} end
+                  EllesmereUIDB.professionTabs = v
+                  EllesmereUI:RefreshPage()  -- Unlearned Sort's disabled state
+                  EllesmereUI:ShowConfirmPopup({
+                      title       = "Reload Required",
+                      message     = "Profession Tabs requires a UI reload to apply.",
+                      confirmText = "Reload Now",
+                      cancelText  = "Later",
+                      reload      = true,
+                  })
+              end },
+            unlearnedSort
+        ); y = y - h
+        if not forever then AttachRecipeRows(row) end
+        -- Title Row Tabs (WoW Forever, opt-in): our tabs in the title row, as
+        -- on retail. Turning it on warns first and saves only on Reload Now.
+        if forever then
+            row, h = W:DualRow(parent, y,
+                { type="toggle", text="Title Row Tabs",
+                  tooltip="Puts the profession tabs in the window's title row, as on retail. Other addons that add tabs or buttons to the profession window may not work with this.",
+                  disabled=function()
+                      return tabsUnavailable() ~= nil or (EllesmereUIDB and EllesmereUIDB.professionTabs == false) or false
+                  end,
+                  disabledTooltip=function() return tabsUnavailable() or "Profession Tabs" end,
+                  getValue=function() return EllesmereUIDB and EllesmereUIDB.professionTitleTabs == true or false end,
+                  setValue=function(v)
+                      if not EllesmereUIDB then EllesmereUIDB = {} end
+                      if not v then
+                          EllesmereUIDB.professionTitleTabs = nil
+                          EllesmereUI:ShowConfirmPopup({
+                              title       = "Reload Required",
+                              message     = "Title Row Tabs requires a UI reload to apply.",
+                              confirmText = "Reload Now",
+                              cancelText  = "Later",
+                              reload      = true,
+                          })
+                          return
+                      end
+                      EllesmereUI:ShowConfirmPopup({
+                          title       = "Title Row Tabs",
+                          message     = "Other addons that add tabs or buttons to the profession window may not work with Title Row Tabs. It requires a UI reload to apply.",
+                          confirmText = "Reload Now",
+                          cancelText  = "Cancel",
+                          reload      = true,
+                          onConfirm   = function() EllesmereUIDB.professionTitleTabs = true end,
+                          onCancel    = function() EllesmereUI:RefreshPage() end,
+                      })
+                  end },
+                recipeRows
+            ); y = y - h
+            AttachRecipeRows(row)
+        end
+        return y
+    end
+
     local function BuildMerchantContent(parent, y)
         local W = EllesmereUI.Widgets
         local _, h
@@ -3356,10 +3510,12 @@ initFrame:SetScript("OnEvent", function(self)
             title = "Profession Crafting",
             desc  = "The profession crafting window: recipe list, schematic, specializations, and crafting orders.",
             reloadMsg = "Changing the Profession Crafting reskin requires a UI reload to fully swap between Blizzard and Ellesmere styles.",
+            searchText = EllesmereUI.IS_FOREVER and { "Profession Tabs", "Unlearned Sort", "Recipe Rows" } or { "Profession Tabs", "Recipe Rows" },
             setEnabled = function(v)
                 if not EllesmereUIDB then EllesmereUIDB = {} end
                 EllesmereUIDB.reskinProfessions = v
             end,
+            buildContent = BuildProfessionsContent,
         },
         {
             key   = "worldmap",
@@ -4704,8 +4860,19 @@ initFrame:SetScript("OnEvent", function(self)
             -- Above 0 the skins' checkboxes and page arrows round too, at a
             -- radius of their own (the window engine's Rounded controls);
             -- the skins' buttons always round, whatever this reads.
+            -- Locked on a style that cannot round (Pixels, Pixels Textured),
+            -- as every other Corner Radius on this page: the windows stay
+            -- square there. The saved radius still rounds the checkboxes and
+            -- page arrows and WoW Forever's Quest Details window (owner pick
+            -- 2026-12-10: left as they are).
             { type = "slider", text = "Corner Radius",
               tooltip = "Some windows, like the character sheet, stay square.",
+              disabled = function()
+                  local style = db.blizzWinBorderTexture
+                  return style ~= nil and style ~= "" and style ~= "default" and not EllesmereUI.RoundedStyleOK(style)
+              end,
+              disabledTooltip = "This option requires the EllesmereUI, Solid, Glow or Shadow border style.",
+              rawTooltip = true,
               min = 0, max = EllesmereUI.ROUNDED_MAX_RADIUS, step = 1,
               getValue = function() return tonumber(WSLook("blizzWinCornerRadius")) or 0 end,
               setValue = function(v)
@@ -5311,17 +5478,27 @@ initFrame:SetScript("OnEvent", function(self)
               end }
         ); y = y - h
         -- Corner Radius (cornerRadius, unset = square): the cog beside Border
-        -- Size, the color swatch left of it. The speed bar and the pips round on
+        -- Size, the color swatch left of it. The speed bar, pips and icon round on
         -- the EllesmereUI look; the Blizzard and Classic WoW UI art frames the
-        -- column itself, so the cog greys there.
-        EllesmereUI.BuildInlineCog(borderRow._leftRegion, EllesmereUI.AuraRadiusCogCfg(nil,
+        -- column itself, so the cog greys there, as it does while a border at
+        -- Element Spacing 0 keeps every touching frame square.
+        local function EDR_RadiusBlocked()
+            local p = EDR_DB()
+            return p and ns.EDR_RadiusBlocked and ns.EDR_RadiusBlocked(p) or false
+        end
+        local radiusCog = EllesmereUI.AuraRadiusCogCfg(nil,
             function() return tonumber(EDR_Cfg("cornerRadius")) or 0 end,
             function(v)
                 local p = EDR_DB()
                 if p then Look.EDR_Radius(p, v) end
                 EDR_Redraw()
             end,
-            function() return edrStyle ~= "eui" end, BS.Label("dragonriding")))
+            function() return edrStyle ~= "eui" or EDR_RadiusBlocked() end,
+            function()
+                if edrStyle ~= "eui" then return BS.Label("dragonriding") end
+                return "This option requires Element Spacing above 0 while a border is drawn."
+            end)
+        EllesmereUI.BuildInlineCog(borderRow._leftRegion, radiusCog)
         if not EllesmereUI._prebuilding and edrStyle == "eui" then
             local rgn = borderRow._leftRegion
             local ctrl = rgn._control
@@ -5741,6 +5918,7 @@ initFrame:SetScript("OnEvent", function(self)
                 EllesmereUIDB.reskinPlayerChoice = nil
                 EllesmereUIDB.reskinTrade = nil
                 EllesmereUIDB.reskinFlagCarriers = nil
+                EllesmereUIDB.reskinVehicleLeaveButton = nil
                 EllesmereUIDB.windowSkinsStockSeeded = nil
                 EllesmereUIDB.windowSkinStyleSlots = nil
                 EllesmereUIDB.reskinWidgetBars = nil
@@ -5814,7 +5992,8 @@ initFrame:SetScript("OnEvent", function(self)
                     "charSheetEnchantSize", "charSheetForeverTabs", "inspectShowEnchants", "inspectShowItemLevel",
                     "inspectShowUpgradeTrack", "merchantShowAsList", "merchantListRowHeight", "merchantListSort",
                     "merchantShowItemLevel", "merchantBulkBuy", "merchantExpand", "merchantCols", "merchantRows",
-                    "merchantMarkOwned", "merchantHideKnown",
+                    "merchantMarkOwned", "merchantHideKnown", "professionTabs", "professionUnlearnedSort", "professionTitleTabs",
+                    "professionRowIcons", "professionRowChance",
                     "tooltipItemLevel", "tooltipItemLevelItems", "tooltipItemLevelItemsModifier",
                     "tooltipItemLevelItemsColor", "tooltipItemLevelItemsCompare",
                     "tooltipItemLevelItemsBags", "tooltipItemLevelItemsPosition", "tooltipShowMode",

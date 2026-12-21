@@ -245,17 +245,22 @@ _CDMApplyVisibility = function()
                         -- 12.2 ACCESS [CooldownViewer items] (see the pass's top)
                         if ic and (not IS_122 or not ns.CdmSkip(ic)) then
                             local phHidden = IsPlaceholderRenderHidden(ic, barData)
+                            local icfc = _ecmeFC[ic]
                             -- EnableMouse/EnableMouseMotion are protected on Blizzard CDM frames; skip during combat to avoid ADDON_ACTION_BLOCKED when dismounting mid-combat.
                             if not icCombat2 then
                                 ic:EnableMouse(false)
                                 -- Same mouseover-stealing rule as the container above: icons may only
                                 -- capture mouse motion when this bar's tooltips are on, and never on cursor-tracked bars (those must stay fully click-AND-motion-through).
-                                -- An invisible placeholder never captures: there is nothing drawn to hover.
+                                -- An invisible placeholder, an Empty Slot and a Show When Missing icon
+                                -- hidden while active never capture: there is nothing drawn to hover.
+                                -- A shift-hidden icon never captures either: it sits at alpha 0 on the
+                                -- slot of the icon that closed the gap (see ApplyCDMTooltipState).
                                 if ic.EnableMouseMotion then
-                                    ic:EnableMouseMotion((barData.showTooltip and not frame._mouseTrack and not phHidden) and true or false)
+                                    ic:EnableMouseMotion((barData.showTooltip and not frame._mouseTrack and not phHidden
+                                        and not ic._isEmptySlotFrame
+                                        and not (icfc and (icfc._missingActiveHidden or icfc._cdStateShiftHidden))) and true or false)
                                 end
                             end
-                            local icfc = _ecmeFC[ic]
                             if phHidden then
                                 -- Hide Icon: an Always-Show placeholder keeps its reserved layout slot but stays fully invisible (icon, border, bg).
                                 ic:SetAlpha(0)
@@ -608,6 +613,56 @@ local function _RegisterLegacyMacroItem(macroIndex, formatted, rank)
     if itemID then _SetKeybind(-itemID, formatted, rank) end
 end
 
+-- GetMacroIndexByName only takes a name, so same-named macros collide onto
+-- whichever comes first; break the tie by icon instead.
+local _ResolveMacroIndexForSlot
+do
+    -- name -> index, or a list of indices when names clash. Built on first
+    -- use, dropped on UPDATE_MACROS (ns.InvalidateMacroNameMap).
+    local nameMap
+
+    local function addMacro(map, i)
+        local name = GetMacroInfo(i)
+        if not name then return end
+        local cur = map[name]
+        if not cur then
+            map[name] = i
+        elseif type(cur) == "table" then
+            cur[#cur + 1] = i
+        else
+            map[name] = { cur, i }
+        end
+    end
+
+    local function buildNameMap()
+        local map = {}
+        local numAccount, numChar = GetNumMacros()
+        local base = Constants.MacroConsts.MAX_ACCOUNT_MACROS
+        for i = 1, numAccount or 0 do addMacro(map, i) end
+        for i = base + 1, base + (numChar or 0) do addMacro(map, i) end
+        return map
+    end
+
+    _ResolveMacroIndexForSlot = function(slot, macroName)
+        if not macroName then return nil end
+        if not nameMap then nameMap = buildNameMap() end
+        local hit = nameMap[macroName]
+        if type(hit) ~= "table" then return hit or GetMacroIndexByName(macroName) end
+        -- Real clash: only these few macros compare against the slot's icon.
+        local wantIcon = C_ActionBar.GetActionTexture(slot)
+        if wantIcon then
+            for n = 1, #hit do
+                local _, icon = GetMacroInfo(hit[n])
+                if icon == wantIcon then return hit[n] end
+            end
+        end
+        return hit[1]
+    end
+
+    function ns.InvalidateMacroNameMap() nameMap = nil end
+end
+ns.ResolveMacroIndexForSlot = _ResolveMacroIndexForSlot
+
 -- Resolve one action slot under one binding key into cache entries, at the
 -- given priority tier. Pure lookups plus writes into the two cache tables.
 local function _ResolveSlotBinding(slot, key, tier)
@@ -637,7 +692,7 @@ local function _ResolveSlotBinding(slot, key, tier)
         -- identifier -- resolve the real macro index via its name instead
         -- (same workaround EUI_CDM_HookPressMirror.lua's SlotSpellID already uses).
         local macroName = GetActionText(slot)
-        local macroIndex = macroName and GetMacroIndexByName(macroName)
+        local macroIndex = macroName and _ResolveMacroIndexForSlot(slot, macroName)
         if macroIndex and macroIndex > 0 then
             local live = GetMacroSpell(macroIndex)
             if live then _SetSpellKeybind(live, formatted, macroRank) end
@@ -1201,6 +1256,7 @@ function ns.NormalizeRacialAssignments()
                     ns._spellOrderDirty = true
                 else
                     -- Any further racial (foreign or duplicate) is removed.
+                    if ns.SetNativeRacial then ns.SetNativeRacial(sid, false) end
                     table.remove(list, i)
                     ns._spellOrderDirty = true
                 end

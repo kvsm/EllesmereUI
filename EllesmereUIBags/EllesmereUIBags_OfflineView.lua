@@ -17,6 +17,8 @@ if EUI_CLIENT_BLOCKED then return end -- pre-12.1 client failsafe (EllesmereUI_C
 --  and the window's search filters it too.
 -------------------------------------------------------------------------------
 local EUI = EllesmereUI
+-- the dim grey of an alt's "(Alt)" title mark, made once
+local ALT_GREY = EUI.HexColor(0.6, 0.6, 0.6)
 local ns = select(2, ...)
 local Offline = ns.Offline
 local I = ns._bagsInternals
@@ -118,6 +120,15 @@ end
 -- the alt whose bags are showing (nil if it's this character)
 function ns.OfflineAlt() return AltKey(bagsView) end
 
+local Gold  -- below
+-- the bags footer while an alt shows: their saved currencies and gold
+-- (nil when it's this character)
+function ns.OfflineAltFooter()
+    if not AltKey(bagsView) then return nil end
+    local c = Offline.Char(bagsView.key)
+    return type(c.currency) == "table" and c.currency or _emptyP, Gold({ key = bagsView.key })
+end
+
 -- the search the game has applied (both windows share it), lower-cased
 local function Query()
     return (EUI_Bags._appliedSearch or ""):lower()
@@ -188,10 +199,12 @@ local function OpenPicker(v, owner)
     EUI.ShowContextMenu(owner, items, { below = true, fontKey = "bags" })
 end
 
-local function CreatePickerButton(v, header)
+-- a small square icon button, the alt button's look (also the bags' visibility
+-- button). icon: a texture path; atlas: forever's icon when it has one
+function ns.SmallIconButton(parent, icon, atlas, tip, onClick)
     local forever = ns.BagsForever()
-    local scale = header:GetParent()._foreverBagFrameScale or 1
-    local button = CreateFrame("Button", nil, header)
+    local scale = parent:GetParent()._foreverBagFrameScale or 1
+    local button = CreateFrame("Button", nil, parent)
     button:SetSize(20 * scale, 20 * scale)
 
     local bg
@@ -210,31 +223,38 @@ local function CreatePickerButton(v, header)
         EUI.MakeBorder(button, 1, 1, 1, 0.15, EUI.PP)
     end
 
-    local icon = button:CreateTexture(nil, "OVERLAY")
-    if forever and C_Texture.GetAtlasInfo("socialqueuing-icon-group") then
-        icon:SetAtlas("socialqueuing-icon-group")
-        icon:SetDesaturated(true)
-        icon:SetSize(15 * scale, 13 * scale)
+    local tex = button:CreateTexture(nil, "OVERLAY")
+    if forever and atlas and C_Texture.GetAtlasInfo(atlas) then
+        tex:SetAtlas(atlas)
+        tex:SetDesaturated(true)
+        tex:SetSize(15 * scale, 13 * scale)
     else
-        icon:SetTexture("Interface\\AddOns\\EllesmereUI\\media\\icons\\eui-person.png")
-        icon:SetSize(14 * scale, 14 * scale)
+        tex:SetTexture(icon)
+        tex:SetSize(14 * scale, 14 * scale)
     end
-    if forever then icon:SetVertexColor(1, 0.86, 0.63) end
-    icon:SetPoint("CENTER")
-    icon:SetAlpha(0.8)
+    if forever then tex:SetVertexColor(1, 0.86, 0.63) end
+    tex:SetPoint("CENTER")
+    tex:SetAlpha(0.8)
+    button.icon = tex
 
-    button:SetScript("OnClick", function(self) OpenPicker(v, self) end)
+    button:SetScript("OnClick", onClick)
     button:SetScript("OnEnter", function(self)
-        icon:SetAlpha(1)
+        tex:SetAlpha(1)
         if bg then bg:SetColorTexture(1, 1, 1, 0.14) end
-        EUI.ShowWidgetTooltip(self, EllesmereUI.L("Choose an alt"))
+        EUI.ShowWidgetTooltip(self, tip())
     end)
     button:SetScript("OnLeave", function()
-        icon:SetAlpha(0.8)
+        tex:SetAlpha(0.8)
         if bg then bg:SetColorTexture(1, 1, 1, 0.06) end
         EUI.HideWidgetTooltip()
     end)
     return button
+end
+
+local function CreatePickerButton(v, header)
+    return ns.SmallIconButton(header, "Interface\\AddOns\\EllesmereUI\\media\\icons\\eui-person.png",
+        "socialqueuing-icon-group", function() return EllesmereUI.L("Choose an alt") end,
+        function(self) OpenPicker(v, self) end)
 end
 
 -- title: the window's title font string, count: the item count next to it
@@ -246,38 +266,63 @@ local function SyncTitle(v, title, count)
     end
     local p = v.pick
     if p then p.btn:SetShown(on) end
+    -- the bags' customization cog leads, the alt button after it
+    local hdr = title:GetParent()
+    local cog = v == bagsView and ns.CustomizeButton and ns.CustomizeButton(hdr)
+    -- runs on every refresh: one kept list per view, never a new table
+    local lead = v.lead
+    if not lead then lead = {}; v.lead = lead end
+    lead[1], lead[2] = nil, nil
+    if cog then lead[1] = cog end
+    if on then lead[#lead + 1] = p.btn end
     if on then
         -- this character's from the game: reading it from Syndicator would rebuild its lists
         local c = v.key and Offline.Char(v.key)
         local name = (c and c.name) or UnitName("player") or ""
         local class = (c and c.class) or select(2, UnitClass("player"))
-        title:SetText(v.word(Hex(class) .. name .. "|r"))
+        local text = v.word(Hex(class) .. name .. "|r")
+        -- an alt gets a dim "(Alt)" in front, the grey of the slot count
+        if AltKey(v) then text = ALT_GREY .. EllesmereUI.L("(Alt)") .. "|r " .. text end
+        title:SetText(text)
     else
         title:SetText(v.plain())
     end
-    local hdr = title:GetParent()
     if hdr._foreverTitleY then
-        if on then p.btn:SetPoint("LEFT", hdr, "TOPLEFT", 55, hdr._foreverControlsY) end
-        title:SetPoint("LEFT", hdr, "TOPLEFT", on and 83 or 55, hdr._foreverTitleY)
+        local x = 55
+        for _, btn in ipairs(lead) do
+            btn:ClearAllPoints()
+            btn:SetPoint("LEFT", hdr, "TOPLEFT", x, hdr._foreverControlsY)
+            x = x + 28
+        end
+        title:SetPoint("LEFT", hdr, "TOPLEFT", x, hdr._foreverTitleY)
         return
     end
 
     count:ClearAllPoints()
-    -- the button takes the title's spot (bags shift it for the sidebar arrow), the title goes after
+    -- the buttons take the title's spot (bags shift it for the sidebar arrow), the title goes after
     local pt, rel, relPt, x, y = title:GetPoint(1)
-    if p and rel ~= p.btn then p.base = { pt, rel, relPt, x, y } end
-    if not on then
-        if p and p.base then
+    if rel ~= cog and not (p and rel == p.btn) then v.titleBase = { pt, rel, relPt, x, y } end
+    local base = v.titleBase
+    if not lead[1] then
+        if base then
             title:ClearAllPoints()
-            title:SetPoint(unpack(p.base))
+            title:SetPoint(unpack(base))
         end
         count:SetPoint("LEFT", title, "RIGHT", 8, 0)
         return
     end
-    p.btn:ClearAllPoints()
-    p.btn:SetPoint("LEFT", p.base[2], p.base[3], p.base[4], p.base[5])
+    local prev
+    for _, btn in ipairs(lead) do
+        btn:ClearAllPoints()
+        if prev then
+            btn:SetPoint("LEFT", prev, "RIGHT", 4, 0)
+        else
+            btn:SetPoint("LEFT", base[2], base[3], base[4], base[5])
+        end
+        prev = btn
+    end
     title:ClearAllPoints()
-    title:SetPoint("LEFT", p.btn, "RIGHT", 8, 0)
+    title:SetPoint("LEFT", prev, "RIGHT", 8, 0)
     count:SetPoint("LEFT", title, "RIGHT", 8, 0)
 end
 
@@ -369,8 +414,9 @@ local function Build(v)
     end
     for _, c in pairs({ money:GetChildren() }) do c:EnableMouse(false) end
     v.money, v.moneyName = money, name
-    -- hover says whose gold it is
+    -- hover says whose gold it is; shown only with the gold (PaintGold)
     local moneyHit = CreateFrame("Frame", nil, bar)
+    v.moneyHit = moneyHit
     moneyHit:SetPoint("TOPLEFT", money, "TOPLEFT", -5, 5)
     moneyHit:SetPoint("BOTTOMRIGHT", money, "BOTTOMRIGHT", 5, -5)
     moneyHit:SetFrameLevel(money:GetFrameLevel() + 10)
@@ -399,6 +445,8 @@ local function Build(v)
     track:SetPoint("TOPRIGHT", scroll, "TOPRIGHT", -1, 0)
     track:SetPoint("BOTTOMRIGHT", scroll, "BOTTOMRIGHT", -1, 0)
     v.scroll, v.child, v.track, v.updateThumb = scroll, child, track, updateThumb
+    -- the window may take its height after the panel's paint (a content fit)
+    scroll:SetScript("OnScrollRangeChanged", updateThumb)
     v.empty = panel:CreateFontString(nil, "OVERLAY")
     SetFont(v.empty, 12)
     v.empty:SetPoint("TOPLEFT", scroll, "TOPLEFT", PAD + 6, -PAD - 4)
@@ -446,6 +494,9 @@ local function Slot(v, i)
     b.Count:SetPoint("BOTTOMRIGHT", -2, 2)
     b.Level = b:CreateFontString(nil, "OVERLAY")
     b.Level:SetPoint("TOPLEFT", 1, -1)
+    -- fonts up front: an empty slot clears these before any item has set them
+    EUI.ApplyIconTextFont(b.Count, GetFont(), BP().bagCountFontSize or 11, "bags")
+    b.Level:SetFont(GetFont(), BP().itemlevelFontSize or 12, EUI.SlugFlag("OUTLINE, SLUG"))
     local hl = b:CreateTexture(nil, "HIGHLIGHT")
     hl:SetAllPoints()
     hl:SetColorTexture(1, 1, 1, 0.08)
@@ -517,11 +568,13 @@ local function WatchCategories()
     end
 end
 
--- the settings classifying reads (disabled categories, split set gear) as one
--- string, for the memo and the signature
+-- the settings classifying reads (disabled categories, split set gear, and
+-- the filing inputs the category manager counts: rules, blacklists, Hide on
+-- This Character) as one string, for the memo and the signature
 local function DisabledKey()
     local p = BP()
-    local dis = p.bagSplitSetGearBySet and "split|" or ""
+    local CM = _G.EUI_CategoryManager
+    local dis = (p.bagSplitSetGearBySet and "split|" or "") .. (CM and CM.filingRev or 0) .. "|"
     for k in pairs(p.bagDisabledCategories or _emptyP) do dis = dis .. k .. "," end
     return dis
 end
@@ -724,6 +777,42 @@ local function BankSlotGroups(list, items, layout, showEmpty)
     return groups
 end
 
+-- onebag (-1) and multibag (-2) for an alt's bags: slot order with empty slots,
+-- like the live views; a search shows just the matches. list[1] is the backpack,
+-- list[6] the reagent bag
+local function AltSlotGroups(list, items, multi, showEmpty)
+    local empties = {}
+    if showEmpty then
+        for bag, t in ipairs(list) do
+            if type(t) == "table" then
+                for slot = 1, t.size or 0 do
+                    if not (type(t.items) == "table" and t.items[slot]) then empties[#empties + 1] = { bag = bag, slot = slot } end
+                end
+            end
+        end
+    end
+    local groups = {}
+    local function Add(name, size, bag, include)
+        local slots, used = ns.BagSectionSlots(items, empties, bag, include)
+        if #slots > 0 then groups[#groups + 1] = { items = slots, used = used, size = size, name = name } end
+    end
+    if multi then
+        for bag, t in ipairs(list) do
+            if type(t) == "table" then
+                local name = bag == 1 and EllesmereUI.L("Backpack") or bag == 6 and EllesmereUI.L("Reagent Bag")
+                    or t.bag or EllesmereUI.Lf("Bag %d", bag - 1)
+                Add(name, t.size or 0, bag)
+            end
+        end
+    else
+        local size = 0
+        for bag = 1, 5 do size = size + (type(list[bag]) == "table" and list[bag].size or 0) end
+        Add(EllesmereUI.L("Main Bags"), size, nil, function(bag) return bag <= 5 end)
+        if type(list[6]) == "table" then Add(EllesmereUI.L("Reagent Bag"), list[6].size or 0, 6) end
+    end
+    return groups
+end
+
 local function PaintSlot(b, it)
     if not it.str then
         b.str = nil
@@ -767,6 +856,8 @@ end
 -- readout that keeps its spot while it is hidden)
 local function PaintGold(v, gold)
     local money, bar = v.money, v.bar
+    -- the bags footer shows the alt's own gold, so the bar only shows the warbank's
+    if v == bagsView and not (v.mode == "bank" and TabKind(v) == "warband") then gold = nil end
     money:ClearAllPoints()
     local ref = v.goldRef and v.goldRef()
     local dx = -10
@@ -779,20 +870,68 @@ local function PaintGold(v, gold)
         local txt = goldBtn and goldBtn:GetFontString()
         if txt and gold >= 10000 then txt:SetText(BreakUpLargeNumbers(math.floor(gold / 10000))) end
         money:Show()
+        v.moneyHit:Show()
     else
         money:Hide()
+        v.moneyHit:Hide()
     end
 end
 
--- the gold for whoever's showing: live for this character and the warbank,
--- Syndicator's for an alt
-local function Gold(v)
+-- the gold for whoever's showing: none for this character (the window's footer
+-- shows it), live for the warbank, Syndicator's for an alt
+Gold = function(v)
     local GL = EUI.GetGoldLedger()
     if v.mode == "bank" and TabKind(v) == "warband" then return GL.WarbandMoney() end
     local key = ShownKey(v)
-    if key == Offline.CurrentKey() then return GL.Money() end
+    if key == Offline.CurrentKey() then return nil end
     local c = Offline.Char(key)
     return c and c.money
+end
+
+-- The bags window follows the bags' Compact display; the bank window, the bank's
+-- (each window's per-session latch, so an offline view never runs ahead of a reload).
+local function CompactOn(v)
+    return v.win.IsCompactMode() == true
+end
+
+-- The groups as the Compact display (EllesmereUIBags_Compact.lua): each a
+-- block in bands, its label above its first column. Returns the bottom y.
+local cSize, cLabelW, cText, cLi = {}, {}, {}, {}
+local function PaintCompact(v, groups, cols, x, y, paint)
+    v.compactOut = v.compactOut or ns.CompactNewOut()
+    v.compactLabels = v.compactLabels or {}
+    local out, pool = v.compactOut, v.compactLabels
+    local titleSize = BP().bagCatTitleSize or 11
+    local n, k = #groups, 0
+    for g = 1, n do
+        local grp = groups[g]
+        cSize[g] = #grp.items
+        if grp.name then
+            k = k + 1
+            local text = grp.name .. " (" .. (grp.used or #grp.items) .. (grp.size and (" / " .. grp.size) or "") .. ")"
+            cText[g], cLi[g] = text, k
+            cLabelW[g] = ns.CompactMeasureLabel(ns.CompactLabel(pool, k, v.child), text, titleSize)
+        else
+            cText[g], cLi[g], cLabelW[g] = false, false, 0
+        end
+    end
+    ns.CompactHideLabels(pool, k + 1)
+    if n == 0 then return y end
+    local bandH = ns.CompactBandHeight(titleSize)
+    local _, _, bottomY = ns.CompactPack(cSize, cLabelW, n, cols, bandH, y, out)
+    local ci = 0
+    for g = 1, n do
+        local li = cLi[g]
+        if li then
+            ns.CompactShowLabel(pool[li], v.child, x + out.groupX[g], out.groupY[g], out.labelRoom[g], bandH,
+                cText[g], cLabelW[g], nil, 0, out.groupW[g])
+        end
+        for _, item in ipairs(groups[g].items) do
+            ci = ci + 1
+            paint(item, 0, 0, x + out.cellX[ci], out.cellY[ci])
+        end
+    end
+    return bottomY
 end
 
 -- everything the grid draws from; the same signature twice means nothing moved.
@@ -811,7 +950,8 @@ local function Signature(v, list, src, query)
         tostring(p.showItemlevelInBags), tostring(p.bagQualityBorder), tostring(p.bagCatTitleSize),
         tostring(p.bankSidebarCollapsed), tostring(p.bankHideTabsInSidebar), tostring(p.bankCategorySidebar),
         tostring(p.bagOfflineBankShowEmpty), BankLayout(),
-        tostring(ns.BankDefaultsToOne()), tostring(v.mode == "bags" and p.bagCategorizeReagents == true), dis, r, g, b)
+        tostring(ns.BankDefaultsToOne()), tostring(v.mode == "bags" and p.bagCategorizeReagents == true), dis, r, g, b,
+        tostring(CompactOn(v)))
 end
 
 -- the panel's bottom edge sits on the window's footer
@@ -830,7 +970,7 @@ local function PaintCount(v)
             -- height: lay it out again (only when the text changed) and keep the
             -- panel's bottom on the footer's top
             local fc = EUI_Bags.Footer and EUI_Bags.Footer.itemCount
-            local relayout = BP().bagSlotCountInFooter == true
+            local relayout = BP().bagSlotCountInFooter == true and BP().bagHideSlotCount ~= true
                 and not (fc and fc:IsShown() and fc:GetText() == v.countText)
             EUI_Bags:SetItemCount(v.countText)
             if relayout then
@@ -867,11 +1007,15 @@ Paint = function(v, force)
     local titleSize = BP().bagCatTitleSize or 11
 
     local items, used, total = Collect(list, v.mode == "bags", query, filter, reagent, src, OfflineOwner(v))
-    local y, shown, nh = -6, 0, 0
+    local y, shown, nh, nItems = -6, 0, 0, 0
+    local sel = ns.GetSelection()
+    local slotView = v.mode == "bags" and (sel == -1 or sel == -2)
     if list then
         local layout = v == bagsView and v.mode == "bank" and BankLayout()
         local groups
-        if layout == "multibag" or layout == "onebag" then
+        if slotView then
+            groups = AltSlotGroups(list, items, sel == -2, query == "")
+        elseif layout == "multibag" or layout == "onebag" then
             groups = BankSlotGroups(list, items, layout, BP().bagOfflineBankShowEmpty and query == "")
         else
             groups = Group(items, reagent)
@@ -885,9 +1029,17 @@ Paint = function(v, force)
         end
         local function PaintSavedSlot(item, col, row, x, top)
             shown = shown + 1
+            if item.str then nItems = nItems + 1 end
             local button = Slot(v, shown)
             ns.PlaceGridSlot(button, col, row, x, top)
             PaintSlot(button, item)
+        end
+        local compact = CompactOn(v)
+        if compact then
+            y = PaintCompact(v, groups, cols, PAD + 5, y, PaintSavedSlot)
+            groups = _emptyP
+        elseif v.compactLabels then
+            ns.CompactHideLabels(v.compactLabels, 1)
         end
         for _, g in ipairs(groups) do
             local header, label
@@ -901,6 +1053,7 @@ Paint = function(v, force)
             y = ns.RenderBagSection(v.child, header, label, g.items, cols, PAD + 5, y, PaintSavedSlot)
         end
     end
+    if not list and v.compactLabels then ns.CompactHideLabels(v.compactLabels, 1) end
     for i = shown + 1, #v.slots do v.slots[i]:Hide() end
     for i = nh + 1, #v.heads do v.heads[i]:Hide() end
     v.child:SetHeight(math.max(-y, 1))
@@ -916,16 +1069,20 @@ Paint = function(v, force)
         else
             empty = EllesmereUI.L("This character's bank hasn't been saved yet. Visit a banker on this character.")
         end
-    elseif shown == 0 then
+    elseif nItems == 0 and not (slotView and shown > 0) then
         empty = query ~= "" and EllesmereUI.L("No items match your search.") or EllesmereUI.L("No Items")
     end
     v.empty:SetText(empty or "")
     v.empty:SetShown(empty ~= nil)
+    -- what a content-fit window sizes to: the bar and the items under it (room
+    -- for two lines of the empty text when there are none)
+    local contentH = math.max(-y, 1)
+    v.fitH = BAR_H + (empty and math.max(contentH, 56) or contentH) + 10
 
     -- slots in the window header
     local text = ""
     if list and filter then
-        text = EllesmereUI.Lf("%d Items", shown)
+        text = EllesmereUI.Lf("%d Items", nItems)
     elseif list then
         text = EllesmereUI.Lf("%d / %d Slots", used, total)
     end
@@ -943,7 +1100,10 @@ local function RunSoon(v)
     if not (v.panel and v.panel:IsVisible()) then return end
     -- an alt's sidebar counts come from these same items: just the sidebar, not a full refresh
     if v == bagsView and AltKey(v) then I.BuildSidebarButtons(ns.OfflineCounts()) end
+    local fitH = v.fitH
     Paint(v, f)
+    -- the bags: a content-fit window follows items that took another height
+    if v == bagsView and v.fitH ~= fitH then ns.FitBagsToOffline(v.fitH) end
 end
 local function Soon(v, force)
     if force then v.force = true end
@@ -1020,20 +1180,20 @@ bagsView.goldRef = function() return EUI_Bags.Money end
 function ns.OfflineUp() return bagsView.mode ~= nil end
 -- an alt's bank is up over the live bank: the live slots under it are not the ones shown
 function ns.BankOfflineUp() return bankView.mode ~= nil end
+-- Click to Edit Anything reads the alt buttons (nil until built): the bags' and the bank's
+function ns.AltButtons() return bagsView.pick and bagsView.pick.btn, bankView.pick and bankView.pick.btn end
 
 -- runs after every bags refresh: covers the item area while bank is picked or
 -- an alt is showing, hidden otherwise. sidebarW is the sidebar's width.
+-- returns the height the panel's content takes while it is up (nil otherwise)
 function ns.OfflinePanel(sidebarW)
     local hdr = EUI_Bags.Header
     -- off: nothing to do unless it was on earlier and needs tidying up
+    SyncTitle(bagsView, hdr and hdr.title, hdr and hdr.itemCount)
     if not Offline.Enabled() then
-        if bagsView.pick or bagsView.mode then
-            SyncTitle(bagsView, hdr and hdr.title, hdr and hdr.itemCount)
-            Place(bagsView, nil)
-        end
+        if bagsView.mode then Place(bagsView, nil) end
         return
     end
-    SyncTitle(bagsView, hdr and hdr.title, hdr and hdr.itemCount)
     local mode
     if ns.GetSelection() == BANK_VIEW then
         mode = "bank"
@@ -1043,6 +1203,7 @@ function ns.OfflinePanel(sidebarW)
     local top = (hdr and hdr:GetHeight() or 35) + 1
     local bottom = EUI_Bags.Footer and EUI_Bags.Footer:GetHeight() or 30
     Place(bagsView, mode, sidebarW or 0, top, bottom)
+    return mode and bagsView.fitH or nil
 end
 
 -------------------------------------------------------------------------------

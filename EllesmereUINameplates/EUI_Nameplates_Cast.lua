@@ -117,6 +117,27 @@ local function EnsureCastGlowOverlay(self, field, levelOffset)
     return ov
 end
 
+-- Wrap Border Around Castbar's border covers the glow's edges: sit above it (offset 5/6
+-- lands on +2/+3), on the custom single frame's MEDIUM strata when that one wraps.
+-- With no wrap, an overlay never moved keeps the seat EnsureCastGlowOverlay gave it.
+local function SeatCastGlowOverlay(self, ov, levelOffset)
+    local wrapped = self._wrapActive or self._cbWrapActive
+    if not (wrapped or ov._seated) then return end
+    ov._seated = wrapped or nil
+    local strata, lvl = self.cast:GetFrameStrata(), self.cast:GetFrameLevel() + levelOffset
+    local piece = (self._wrapActive and self.castWrapRegion)
+        or (self._cbWrapActive and self._cbWrapMode == "split" and self._cbWrapLower)
+    if piece then
+        local above = piece:GetFrameLevel() + levelOffset - 3
+        if above > lvl then lvl = above end
+    elseif self._cbWrapActive and self._cbWrapMode == "single" and self._customBorder then
+        strata = self._customBorder:GetFrameStrata()
+        lvl = self._customBorder:GetFrameLevel() + levelOffset - 3
+    end
+    if ov:GetFrameStrata() ~= strata then ov:SetFrameStrata(strata) end
+    if ov:GetFrameLevel() ~= lvl then ov:SetFrameLevel(lvl) end
+end
+
 -- The two cast bar glows' flat-schema keys, built once (so a cast start does no string work).
 local IMP_GLOW_KEYS = EllesmereUI.Glows.FlatKeys("importantCastGlow")
 local TGT_GLOW_KEYS = EllesmereUI.Glows.FlatKeys("castTargetGlow")
@@ -231,6 +252,7 @@ end
 function CastArt.Reach(plate, art)
     local l, t, r, b = art.left, art.top, art.right, art.bottom
     if not ns.GetShowCastIcon() or ns.GetCastIconFullSize() or ns.NP_Classic() then return l, t, r, b end
+    if plate._npIndependentPositions and ns.NP_ElementPositions.CastIconDetached(p) then return l, t, r, b end
     local yOff = (p and p.castIconOffsetY) or defaults.castIconOffsetY
     if yOff < -CastArt.ICON_Y or yOff > CastArt.ICON_Y then return l, t, r, b end
     local scale = ns.GetCastIconScale() or 1
@@ -357,6 +379,7 @@ function NameplateFrame:UpdateImportantCastGlow()
     end
 
     local ov = EnsureCastGlowOverlay(self, "_importantCastOverlay", 5)
+    SeatCastGlowOverlay(self, ov, 5)
     StartCastGlow(self, ov, cfg, IMP_GLOW_KEYS, CastArt.important)
     self._importantGlowActive = true
 
@@ -377,6 +400,7 @@ function NameplateFrame:UpdateCastTargetGlow()
         self:ClearCastTargetGlow(); return
     end
     local ov = EnsureCastGlowOverlay(self, "_castTargetOverlay", 6)
+    SeatCastGlowOverlay(self, ov, 6)
     StartCastGlow(self, ov, cfg, TGT_GLOW_KEYS, CastArt.targeted)
     self._castTargetGlowActive = true
     ov:Show()
@@ -1220,18 +1244,22 @@ end
 function NameplateFrame:UNIT_CLASSIFICATION_CHANGED()
     self:UpdateClassification()
     if ns._typeScaleOn and self:UpdateTypeScale() then self:ApplyScale() end
+    if self._aurasWait then self:CheckWaitingAuras() end
 end
 function NameplateFrame:UNIT_THREAT_LIST_UPDATE()
+    -- A waiting minor enemy (NameplateFrame:AurasWait) entering combat binds its auras.
+    if self._aurasWait then self:CheckWaitingAuras() end
     self:UpdateHealthColor()
     -- An aggro change often moves the target: the target texts follow (throttled).
     if ns._npTgtTexts then self:RefreshTargetTexts() end
     -- Out of Combat Opacity: UNIT_FLAGS alone misses some pulls.
     if ns._oocAlpha < 1 then ns.NT_Apply(self) end
 end
--- Out of Combat Opacity, registered only while it is on: the only signal when an
--- evading mob drops combat after the player has.
+-- Registered while Out of Combat Opacity is on (the only signal when an evading mob
+-- drops combat after the player has) or while a minor enemy waits for its auras.
 function NameplateFrame:UNIT_FLAGS()
-    ns.NT_Apply(self)
+    if self._aurasWait then self:CheckWaitingAuras() end
+    if ns._oocAlpha < 1 then ns.NT_Apply(self) end
 end
 -- Faction badge: faction and PvP flag changes. The tap-state repaint rides the
 -- shared UNIT_FACTION handler (factionFrame), not this one.

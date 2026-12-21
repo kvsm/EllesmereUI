@@ -768,6 +768,9 @@ local function RenderRow(btn, data, cols, rowW, x, y, stripe, dim, reagentSectio
             end
             if EUI._BagsItemUnusable(data.bag, data.slot, data.itemLink, info.itemID) then
                 icon:SetVertexColor(1, 0.1, 0.1)
+            elseif EUI._IsItemKnown(info.itemID, data.itemLink) then
+                local kc = EUI._KNOWN_ITEM_COLOR
+                icon:SetVertexColor(kc.r, kc.g, kc.b)
             else
                 icon:SetVertexColor(1, 1, 1)
             end
@@ -849,6 +852,8 @@ ns.RenderListRow = RenderRow
 
 -- Mark mode: the row pool it hit-tests
 ns.ListRows = _rows
+-- Click to Edit Anything: the section headers it finds the titles in
+ns.ListSections = _sections
 
 -- Re-pins each host's rows (the bags and the bank) after its level moved (ns.PinItemPool)
 function ns.ResyncListRowLevels()
@@ -1030,7 +1035,9 @@ function ns.RenderListView(items, opts)
                     Add(opts.reagentView, d._lvSub, d)
                 end
             elseif slotView then
-                Add(BagKey(d.bag), "", d)
+                -- the keyring (bag -1, WoW Forever's Keyring category) is no bag of
+                -- OneBag or MultiBag
+                if (d.bag or 0) >= 0 then Add(BagKey(d.bag), "", d) end
             elseif view then
                 -- a virtual view: the group's position, "Other" (0) after the groups, and
                 -- our own Junk section for what the provider is never offered. As in All
@@ -1122,7 +1129,7 @@ function ns.RenderListView(items, opts)
         elseif slotView then
             label, secKey = ns.BagDisplayName(b.key), "bag" .. b.key
             count = "(" .. b.n .. " / " .. C_Container.GetContainerNumSlots(b.key) .. ")"
-        else label, secKey = cats[b.key].name, cats[b.key]._defaultName end
+        else label, secKey = ns.TintText(cats[b.key].name, cats[b.key]._defaultName), cats[b.key]._defaultName end
         count = count or ("(" .. b.n .. ")")
         if showValue and b.sell > 0 then count = count .. "  " .. C_CurrencyInfo.GetCoinTextureString(b.sell) end
         local h, collapsed = PlaceSection(secKey, label, count, x, y, rowW, false)

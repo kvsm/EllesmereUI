@@ -2,13 +2,14 @@ if EUI_CLIENT_BLOCKED then return end -- pre-12.1 client failsafe (EllesmereUI_C
 -------------------------------------------------------------------------------
 --  EUI_CDM_ForeverLinkedAura.lua
 --
---  WoW Forever Mages: the swipe, countdown and stack count of the Arcane Blast
---  buff icon, which Blizzard's Cooldown Manager draws as a plain icon there,
---  with or without addons. The aura (400573) sits on the caster as a debuff,
---  so the item's own aura scan (helpful auras only on the player) never
---  returns it: each RefreshData clears the swipe and the count, and only the
---  activity check at its end finds the aura again, through the entry's linked
---  spells. The icon shows, holding aura data nothing draws.
+--  WoW Forever: the swipe, countdown and stack count of the Arcane Blast,
+--  Death Wish and Reckless Swings buff icons, which Blizzard's Cooldown
+--  Manager draws as plain icons there, with or without addons. Each aura sits
+--  on the caster as a debuff, so the item's own aura scan (helpful auras
+--  only on the player) never returns it: each RefreshData clears the swipe
+--  and the count, and only the activity check at its end finds the aura
+--  again, through the entry's linked spells. The icon shows, holding aura
+--  data nothing draws.
 --
 --  After each such refresh the two skipped steps are done here from that aura
 --  data, as Blizzard's RefreshCooldownInfo and RefreshApplications do them, on
@@ -24,7 +25,11 @@ if EUI_CLIENT_BLOCKED then return end -- pre-12.1 client failsafe (EllesmereUI_C
 --  which a recast refreshes to the time left (a full bar on every recast),
 --  and whose stack text was blanked as the icon's. TBB asks
 --  CDM_LinkedAuraBarFull on its content edges and then fills against the full
---  duration and reads the count from the aura data.
+--  duration and reads the count from the aura data. Its Decimals come from
+--  CDM_LinkedAuraLeft: the time left from the aura data while it reads, else
+--  from the cast that applied it, kept by hooking the bar's item as an icon's.
+--  (No engine timer twin: an aura slot refuses spell ID filters on harmful
+--  auras of the player, so it never admits this one.)
 --
 --  Hand-over to Blizzard: a refresh in which Blizzard armed the cooldown
 --  itself (its fix landed) is left alone. To retire it for good, drop this
@@ -35,17 +40,19 @@ if EUI_CLIENT_BLOCKED then return end -- pre-12.1 client failsafe (EllesmereUI_C
 local _, ns = ...
 if EllesmereUI.IS_FOREVER ~= true then return end
 local _, playerClass = UnitClass("player")
-if playerClass ~= "MAGE" then return end
+if playerClass ~= "MAGE" and playerClass ~= "WARRIOR" then return end
 
 -- Blizzard's buff entries drawn here: entry spell -> the aura's full duration
 -- (game data; a refreshed aura reads its time left as its duration).
--- Arcane Blast: aura 400573, 18 s.
-local ENTRIES = { [400574] = 18 }
+-- Arcane Blast: aura 400573, 18 s. Warriors: Death Wish 30 s and Reckless
+-- Swings 8 s, each aura carrying its own spell's ID.
+local ENTRIES = { [400574] = 18, [12328] = 30, [1329555] = 8 }
 -- The casts that apply an entry's aura -> the entry. Arcane Blast: its
 -- ranks, which the entry does not link (no override or base spell between).
 local CASTS = {
     [400574] = 400574, [1239696] = 400574, [1239697] = 400574,
     [1239699] = 400574, [1239700] = 400574,
+    [12328] = 12328, [1329555] = 1329555,
 }
 
 local IsSecret = EllesmereUI.IsSecret
@@ -83,27 +90,25 @@ local function Arm(frame, cd, start, dur, rate)
     armed[frame] = nil
 end
 
--- The aura the item holds, drawn on its own widgets. The cached aura can be a
--- secret table, and any of its values secret: probed before every other test.
-local function Draw(frame, spell)
-    local ad = frame.auraDataCached
-    local now = GetTime()
+-- The aura an item holds, noted per entry: its start from the aura data while
+-- that reads, else from the cast that applied it. Returns the timing to draw
+-- (start, length, rate), or nil. The cached aura can be a secret table, and
+-- any of its values secret: probed before every other test.
+local function Note(spell, ad, now)
     if IsSecret(ad) then
         -- Hidden whole (aura restrictions): it is held, nothing of it can be read.
         seen[spell] = true
-        return
+        return nil
     end
     if not ad then
         -- Gone (consumed or expired): the next cast applies it anew. An aura
         -- that was never found may still follow a cast of the last second.
         local t = appliedAt[spell]
         if t and (seen[spell] or now - t > 1) then appliedAt[spell], seen[spell] = nil, nil end
-        return
+        return nil
     end
     seen[spell] = true
-    local cd = frame.Cooldown
     local exp, dur, rate = ad.expirationTime, ad.duration, ad.timeMod
-    local start, len
     if not IsSecret(exp) and not IsSecret(dur) then
         if type(exp) == "number" and type(dur) == "number" and dur > 0 and exp > now then
             if IsSecret(rate) or type(rate) ~= "number" or rate <= 0 then rate = 1 end
@@ -111,15 +116,24 @@ local function Draw(frame, spell)
             local full = ENTRIES[spell]
             if full < dur then full = dur end
             appliedAt[spell] = exp - full
-            start, len = exp - full, full
+            return exp - full, full, rate
         end
-    else
-        -- Restricted: time it from the cast that applied the aura. Re-armed
-        -- with the same start after each refresh (Blizzard clears it), so the
-        -- swipe does not jump.
-        local t, d = appliedAt[spell], ENTRIES[spell]
-        if t and t + d > now then start, len, rate = t, d, 1 end
+        return nil
     end
+    -- Restricted: time it from the cast that applied the aura. Re-armed with
+    -- the same start after each refresh (Blizzard clears it), so the swipe
+    -- does not jump.
+    local t, d = appliedAt[spell], ENTRIES[spell]
+    if t and t + d > now then return t, d, 1 end
+    return nil
+end
+
+-- The aura the item holds, drawn on its own widgets.
+local function Draw(frame, spell)
+    local ad = frame.auraDataCached
+    local start, len, rate = Note(spell, ad, GetTime())
+    if IsSecret(ad) or not ad then return end
+    local cd = frame.Cooldown
     if cd and start then Arm(frame, cd, start, len, rate) end
     local fs = frame.Applications and frame.Applications.Applications
     local apps = ad.applications
@@ -140,7 +154,7 @@ end
 
 -- A cast while the aura is down applies it: its spellID is never secret.
 -- Drawn at once too, as the aura's own refresh may already have run. A recast
--- while it is up only adds a stack.
+-- while it is up keeps the first start (Arcane Blast: it only adds a stack).
 local function OnCast(_, _, _, _, spellID)
     local entry = not IsSecret(spellID) and CASTS[spellID]
     if not entry then return end
@@ -153,19 +167,65 @@ local function OnCast(_, _, _, _, spellID)
     end
 end
 
--- A tracked bar's Blizzard item: the entry's full aura duration, or nil for a
--- bar that is no entry's.
-function ns.CDM_LinkedAuraBarFull(blzChild)
-    local spell = blzChild and EntryOf(blzChild.cooldownID)
-    return spell and ENTRIES[spell] or nil
-end
-
 local castFrame = ns.TakeShell()
 castFrame:SetScript("OnEvent", OnCast)
 
+-- The player's casts are heard only while an entry's icon or bar item is tracked.
+local function Listen(on)
+    if on == listening then return end
+    listening = on
+    if on then
+        castFrame:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
+    else
+        castFrame:UnregisterEvent("UNIT_SPELLCAST_SUCCEEDED")
+    end
+end
+
+-- [bar item] = hooked: a tracked bar's Blizzard item keeps the entry's timing
+-- (Note) for its Decimals, as an icon does. Items are pooled: one bound to
+-- another entry later returns at EntryOf.
+local hookedBars = setmetatable({}, { __mode = "k" })
+
+local function AfterBarRefresh(frame)
+    local spell = EntryOf(frame.cooldownID)
+    if spell then Note(spell, frame.auraDataCached, GetTime()) end
+end
+
+-- A tracked bar's Blizzard item: the entry's full aura duration, or nil for a
+-- bar that is no entry's. Asked on the bar's content edges, which hook the item.
+function ns.CDM_LinkedAuraBarFull(blzChild)
+    local spell = blzChild and EntryOf(blzChild.cooldownID)
+    if not spell then return nil end
+    if not hookedBars[blzChild] and blzChild.RefreshData then
+        hookedBars[blzChild] = true
+        hooksecurefunc(blzChild, "RefreshData", AfterBarRefresh)
+        Note(spell, blzChild.auraDataCached, GetTime())
+    end
+    Listen(true)
+    return ENTRIES[spell]
+end
+
+-- A tracked bar's Blizzard item while it shows its aura: the seconds left, as
+-- its own timer counts them (from the aura data while it reads, else from the
+-- cast that applied it), or nil while unknown or for a bar that is no entry's.
+function ns.CDM_LinkedAuraLeft(blzChild, now)
+    local spell = blzChild and EntryOf(blzChild.cooldownID)
+    if not spell then return nil end
+    local ad = blzChild.auraDataCached
+    if not IsSecret(ad) and ad then
+        local exp = ad.expirationTime
+        if not IsSecret(exp) and type(exp) == "number" and exp > 0 then
+            return exp > now and exp - now or nil
+        end
+    end
+    local t = appliedAt[spell]
+    local left = t and t + ENTRIES[spell] - now
+    return left and left > 0 and left or nil
+end
+
 -- After every reanchor: hook the buff icon items bound to an entry. Items are
 -- pooled, so a hooked one bound to another entry later returns at EntryOf.
--- The player's casts are heard only while an entry's icon is tracked.
+-- A hooked bar item still bound to an entry keeps the casts heard too.
 function ns.CDM_LinkedAuraPlaced()
     local viewer = _G.BuffIconCooldownViewer
     local pool = viewer and viewer.itemFramePool
@@ -183,12 +243,10 @@ function ns.CDM_LinkedAuraPlaced()
             end
         end
     end
-    if tracked ~= listening then
-        listening = tracked
-        if tracked then
-            castFrame:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
-        else
-            castFrame:UnregisterEvent("UNIT_SPELLCAST_SUCCEEDED")
+    if not tracked then
+        for frame in pairs(hookedBars) do
+            if EntryOf(frame.cooldownID) then tracked = true break end
         end
     end
+    Listen(tracked)
 end

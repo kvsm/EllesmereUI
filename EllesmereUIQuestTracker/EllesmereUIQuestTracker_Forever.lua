@@ -11,7 +11,6 @@ if EUI_CLIENT_BLOCKED then return end -- pre-12.1 client failsafe (EllesmereUI_C
 -- this file).
 -------------------------------------------------------------------------------
 local _, ns = ...
-if EllesmereUI.IS_FOREVER ~= true and ns.TRACKER_DEV ~= true then return end   -- RETAIL TRACKER GATE
 local EQT = ns.EQT
 local function Cfg(k) return EQT.Cfg(k) end
 
@@ -81,11 +80,15 @@ local updated, completeSeen = {}, {}  -- QUEST_WATCH_UPDATE probe
 -- The pass's quest log snapshot: one GetInfo per entry per pass.
 local logList = {}                                           -- every entry, log order
 local logInfo, logHeader, logIndex = {}, {}, {}  -- by questID
--- The log positions last read while the game sorted its log around the
--- player's own map (see Snapshot), and whether this pass's log is sorted
--- around another map.
-local ownIndex = {}
+-- Quest Log Order's own order, kept across passes (SteadyOrder): the quests
+-- in it and each one's place (questID -> 1..n). Whether this pass's log is
+-- sorted around another map than the player's.
+local steadyList, steadyRank = {}, {}
 local passZone, passInInstance, passInstance, passForeign
+-- Quests with a map point inside the player's zone this pass, and those seen
+-- in the area since entering it (kept until the zone changes).
+local onZone, keptZone = {}, {}
+local keptZoneName, passMapFallback
 
 -- The custom tracker (Custom.lua) sorts, filters and auto-tracks its own list
 -- with no watch edits, so the tools need no experimental switch there.
@@ -162,12 +165,101 @@ local function FillWatched()
     end
 end
 
+-- Whether a map lies in the zone, by the map the point landed on. The map
+-- tree is static, so the answer depends on that map and the zone alone: kept
+-- per zone map and wiped when the player's map changes.
+local inZoneMemo, inZoneMemoMap = {}, nil
+
+-- A point on mapID lies in that zone or a map inside it (a neighbour drawn on
+-- it, like Moonglade on Winterspring, does not); no answer counts.
+local function PointInZone(mapID, x, y)
+    local at = C_Map.GetMapInfoAtPosition(mapID, x, y)
+    if not at then return true end
+    local landed = at.mapID
+    if not landed then return false end
+    if inZoneMemoMap ~= mapID then wipe(inZoneMemo); inZoneMemoMap = mapID end
+    local known = inZoneMemo[landed]
+    if known ~= nil then return known end
+    local found, m = false, landed
+    while m and m ~= 0 do
+        if m == mapID then found = true; break end
+        local mi = C_Map.GetMapInfo(m)
+        m = mi and mi.parentMapID
+    end
+    inZoneMemo[landed] = found
+    return found
+end
+
+-- Quest Log Order holds its order (owner pick 2026-12-16). The game sorts its
+-- quest log again only when the World Map's quest log refreshes, around the
+-- map shown and where the player stands (QuestLogMixin:Refresh:
+-- SetMapForQuestPOIs, then SortQuests), so following the log moved the
+-- tracker every time the map opened. Quests already listed keep their place;
+-- a new quest goes beside the quests of its own log header (SteadySlot), so a
+-- run of new quests keeps the log's order and the first pass of a session
+-- takes the log's order whole. Read afresh at each login and reload (the
+-- tables start empty). Reads this pass's logList / logIndex.
+
+-- Where the new quest at logList[i] goes in steadyList: after the nearest
+-- placed quest above it under its own header, else before the nearest one
+-- below it there, else after the nearest placed quest above it anywhere,
+-- else first. (A header row has no questID: steadyRank[nil] reads nil.)
+local function SteadySlot(i)
+    local j = i - 1
+    while j >= 1 and not logList[j].isHeader do
+        local r = steadyRank[logList[j].questID]
+        if r then return r + 1 end
+        j = j - 1
+    end
+    for k = i + 1, #logList do
+        local e = logList[k]
+        if e.isHeader then break end
+        local r = steadyRank[e.questID]
+        if r then return r end
+    end
+    for k = j - 1, 1, -1 do
+        local r = steadyRank[logList[k].questID]
+        if r then return r + 1 end
+    end
+    return 1
+end
+
+local function SteadyOrder()
+    -- Nothing joined and nothing left: the order stands (most passes).
+    local n = 0
+    for questID in pairs(logIndex) do
+        if not steadyRank[questID] then n = -1; break end
+        n = n + 1
+    end
+    if n == #steadyList then return end
+    -- The quests still in the log, in their order.
+    local kept = 0
+    for i = 1, #steadyList do
+        local questID = steadyList[i]
+        if logIndex[questID] then kept = kept + 1; steadyList[kept] = questID end
+    end
+    for i = #steadyList, kept + 1, -1 do steadyList[i] = nil end
+    wipe(steadyRank)
+    for i = 1, kept do steadyRank[steadyList[i]] = i end
+    -- The new ones, in the log's order, each placed as it is met.
+    for i = 1, #logList do
+        local info = logList[i]
+        local questID = not info.isHeader and info.questID
+        if questID and not steadyRank[questID] then
+            local at = SteadySlot(i)
+            table.insert(steadyList, at, questID)
+            for j = at, #steadyList do steadyRank[steadyList[j]] = j end
+        end
+    end
+end
+
 local function Snapshot()
     wipe(logList); wipe(logInfo); wipe(logHeader); wipe(logIndex)
     passZone = GetRealZoneText()
     passInInstance = IsInInstance()
     passInstance = passInInstance and GetInstanceInfo() or nil
     local title
+    local listed = 0
     for i = 1, C_QuestLog.GetNumQuestLogEntries() do
         local info = C_QuestLog.GetInfo(i)
         if info then
@@ -178,36 +270,60 @@ local function Snapshot()
                 local questID = info.questID
                 logInfo[questID], logHeader[questID] = info, title
                 logIndex[questID] = i
+                -- Listed as retail's quest log lists it: never a task, a
+                -- hidden entry or a bounty still open.
+                if not info.isTask and not info.isHidden
+                    and (not info.isBounty or C_QuestLog.IsComplete(questID)) then
+                    listed = listed + 1
+                end
             end
         end
     end
-    -- The game sorts its quest log around the map it shows quest POIs for:
-    -- Blizzard's quest log sets that to the World Map's map while the map
-    -- shows (QuestLogMixin:Refresh: SetMapForQuestPOIs, then SortQuests) and
-    -- back to the player's own at its first refresh after the map closes. So
-    -- with a quest of another zone shown on the map, the log lists that zone
-    -- first, and Quest Log Order swapped the tracker's zones (owner report
-    -- 2026-12-01). The order read around the player's map stands in while it
-    -- is another map's.
+    -- The custom tracker's quest count on retail, whose log prints no count
+    -- and whose game count takes in the entries it never lists (web bug #784).
+    -- WoW Forever keeps the game's count: the number its own quest log prints.
+    EQT.logListed = EllesmereUI.IS_FOREVER ~= true and listed or nil
+    SteadyOrder()
+    -- The game's quest points follow the map it shows quest POIs for, which
+    -- Blizzard's quest log sets to the World Map's map while the map shows.
     local poiMap, playerMap = C_QuestLog.GetMapForQuestPOIs(), C_Map.GetBestMapForUnit("player")
     passForeign = poiMap ~= nil and playerMap ~= nil and poiMap ~= playerMap
-    if not passForeign then
-        wipe(ownIndex)
-        for questID, i in pairs(logIndex) do ownIndex[questID] = i end
+    -- Quest points read on the player's own map, not the POI map, which
+    -- follows the World Map; an empty read falls back to isOnMap.
+    wipe(onZone)
+    if keptZoneName ~= passZone then wipe(keptZone); keptZoneName = passZone end
+    passMapFallback = false
+    if playerMap and not passInInstance
+       and (FilterCfg("filterZone") or AutoOn() or SortUses("zone")) then
+        local points = C_QuestLog.GetQuestsOnMap(playerMap)
+        if points and points[1] then
+            for _, p in ipairs(points) do
+                if PointInZone(playerMap, p.x, p.y) then onZone[p.questID] = true end
+            end
+        else
+            passMapFallback = not passForeign
+        end
     end
 end
 
 -- "Current area": the quest log header names the zone the player is in, or
 -- the instance (exact names: a city is its own zone, so Orgrimmar is not
 -- Durotar). Quests under a class or profession header name no zone, so in
--- the open world a quest whose objectives are on the current map counts too;
+-- the open world a quest with a map point in the current zone counts too;
 -- inside an instance that flag also counts the parent zone's quests, so only
 -- the header decides there.
 local function InArea(info, header)
     if header and (header == passZone or (passInInstance and header == passInstance)) then
         return true
     end
-    return not passInInstance and info.isOnMap == true
+    if passInInstance then return false end
+    -- Kept once seen, so a quest whose local objective is done stays.
+    local questID = info.questID
+    if onZone[questID] or (passMapFallback and info.isOnMap == true) then
+        keptZone[questID] = true
+        return true
+    end
+    return keptZone[questID] == true
 end
 
 local function IsFiltered(questID, superID)
@@ -331,7 +447,7 @@ local TYPE_RANK = {
 
 -- Zone sort keys by quest log header ("1" + the lowercased name), built once
 -- per header: zone names are a fixed set.
-local zoneSortKey = {}
+local zoneSortKey, zoneNearKey = {}, {}
 
 local function SortKeyFor(mode, questID, rank)
     if mode == "zone" then
@@ -343,7 +459,11 @@ local function SortKeyFor(mode, questID, rank)
         if not key then
             key = "1" .. header:lower()
             zoneSortKey[header] = key
+            zoneNearKey[header] = "0" .. key
         end
+        -- A quest with an objective here follows the current zone's quests.
+        local info = logInfo[questID]
+        if info and InArea(info, header) then return zoneNearKey[header] end
         return key
     elseif mode == "progress" then
         -- Most complete first: negated share of all objective counts.
@@ -366,11 +486,9 @@ local function SortKeyFor(mode, questID, rank)
         if r == 6 and info.frequency and info.frequency ~= Enum.QuestFrequency.Default then r = 7 end
         return r
     elseif mode == "log" then
-        -- The player's own log order (Snapshot): while the log is sorted
-        -- around another map, the positions read around theirs, a quest not
-        -- among them after the rest in the log's present order.
-        if passForeign then return ownIndex[questID] or (1000 + (logIndex[questID] or 0)) end
-        return logIndex[questID] or 0
+        -- The steady order (SteadyOrder): a re-sort of the game's log moves
+        -- nothing; a quest it does not hold after the rest.
+        return steadyRank[questID] or (1000 + (logIndex[questID] or 0))
     elseif mode == "level" then
         local info = logInfo[questID]
         return info and (info.difficultyLevel or info.level) or 0

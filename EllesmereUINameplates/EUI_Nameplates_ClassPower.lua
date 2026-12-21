@@ -29,6 +29,7 @@ ns.NP_ENERGY_BAR = EllesmereUI.IS_FOREVER == true and (PLAYER_CLASS == "ROGUE" o
 local defaults, GetClassPowerClassColors = I.defaults, I.GetClassPowerClassColors
 local GetClassPowerCustomColor = I.GetClassPowerCustomColor
 local GetShowClassPower, SetClassPowerTopPush = I.GetShowClassPower, I.SetClassPowerTopPush
+local GetNativeClassPowerYOffset = I.GetNativeClassPowerYOffset or ns.GetClassPowerYOffset
 
 local p
 I.profileSetters[#I.profileSetters + 1] = function(v) p = v end
@@ -48,12 +49,12 @@ local classPowerWatcher
 local classPowerWatcherFrame  -- created on first enable, reused after every disable
 local classPowerType     -- Enum.PowerType value for the player's class resource, or nil
 local classPowerMax = 0  -- max pips for the resource
-local classPowerFormReq  -- required GetShapeshiftFormID() value, or nil if no form check needed
+local classPowerFormReq  -- required form ID (EllesmereUI.ShapeshiftFormID), or nil if no form check needed
 local CP_PIP_W, CP_PIP_H, CP_PIP_GAP = 8, 3, 2  -- pip geometry
 
 -- Optional pip shapes. Rectangle (default) and square are plain boxes (no mask); the rest are
--- carved from a square fill by a portrait-set mask with a matching border texture (same shape
--- art as the Cooldown Manager). On ns (cap).
+-- carved from a square fill by a portrait-set mask (same shape art as the Cooldown Manager).
+-- On ns (cap).
 ns.CP_SHAPE = {
     WHITE = "Interface\\Buttons\\WHITE8X8",
     MASKS = {
@@ -62,12 +63,10 @@ ns.CP_SHAPE = {
         hexagon = "Interface\\AddOns\\EllesmereUI\\media\\portraits\\hexagon_mask.tga",
         shield  = "Interface\\AddOns\\EllesmereUI\\media\\portraits\\shield_mask.tga",
     },
-    BORDERS = {
-        circle  = "Interface\\AddOns\\EllesmereUI\\media\\portraits\\circle_border.tga",
-        diamond = "Interface\\AddOns\\EllesmereUI\\media\\portraits\\diamond_border.tga",
-        hexagon = "Interface\\AddOns\\EllesmereUI\\media\\portraits\\hexagon_border.tga",
-        shield  = "Interface\\AddOns\\EllesmereUI\\media\\portraits\\shield_border.tga",
-    },
+    -- Border outset per pixel of thickness: the mask's half-size (64) over its nearest edge,
+    -- so growing the masked backplate by this much moves its nearest edge out by one pixel
+    -- (the rest a little more).
+    BORDER_GROW = { circle = 1.25, diamond = 1.6, hexagon = 1.2, shield = 1.36 },
     -- Shapes drawn on a 1:1 (square) footprint instead of the wide pip rectangle.
     SQUARE = { square = true, circle = true, diamond = true, hexagon = true, shield = true },
 }
@@ -147,8 +146,8 @@ local CLASS_POWER_MAP = {
 }
 
 -- Apply the configured shape + optional border to one pip (and its bg). rectangle/square: plain
--- box, no mask, border = one solid box behind the pip. Other shapes: carve fill+bg with a mask,
--- frame with the matching border texture. Idempotent. bSize is pip-local (pixel-snapped) units.
+-- box, no mask. Other shapes: carve fill+bg with a mask. Border = one solid box behind the pip,
+-- carved by the same mask when shaped. Idempotent. bSize is pip-local (pixel-snapped) units.
 function ns.ApplyPipShape(plate, pip, shape, borderOn, bc, bSize)
     local bg = pip._bg
     -- Icon shapes draw real atlas art (set in the render): drop mask, borders, and the dark bg.
@@ -158,7 +157,6 @@ function ns.ApplyPipShape(plate, pip, shape, borderOn, bc, bSize)
             if bg then pcall(bg.RemoveMaskTexture, bg, pip._shapeMask) end
             pip._shapeMask:Hide()
         end
-        if pip._border then pip._border:Hide() end
         if pip._borderBox then pip._borderBox:Hide() end
         if bg then bg:Hide() end
         return
@@ -179,40 +177,50 @@ function ns.ApplyPipShape(plate, pip, shape, borderOn, bc, bSize)
         pip._shapeMask:Hide()
     end
 
-    local borderPath = ns.CP_SHAPE.BORDERS[shape]
-    if borderOn and borderPath then
-        -- Masked shapes: matching outline texture, sized to the pip.
-        if not pip._border then pip._border = plate:CreateTexture(nil, "OVERLAY", nil, 4) end
-        local b = pip._border
-        b:SetTexture(borderPath)
-        b:SetVertexColor(bc.r, bc.g, bc.b, bc.a or 1)
-        b:ClearAllPoints()
-        b:SetAllPoints(pip)
-        b:Show()
-        if pip._borderBox then pip._borderBox:Hide() end
-    elseif borderOn then
-        -- Boxy shapes (rectangle/square): one solid box behind the pip, poking out bSize on
-        -- every side as a uniform outline. A single texture rounds as one piece, staying crisp.
-        if pip._border then pip._border:Hide() end
+    if borderOn then
+        local a = bc.a or 1
+        local box = pip._borderBox
+        -- This pass runs on every power update (a 10 Hz poll for string resources): a box
+        -- still shown with the shape, thickness and color it was painted with is left as
+        -- it is. It hangs off the pip by anchors, so it follows the pip by itself; any
+        -- hide (HidePipDecor, the icon shapes, the preview) makes the next pass paint it.
+        if box and box:IsShown() and pip._bdShape == shape and pip._bdSize == bSize
+           and pip._bdR == bc.r and pip._bdG == bc.g and pip._bdB == bc.b and pip._bdA == a then
+            return
+        end
+        -- One solid box behind the pip, poking out on every side as the outline. Masked shapes
+        -- carve it with their own mask, grown so each edge sits bSize out from the pip's edge.
         if not pip._borderBox then
             pip._borderBox = plate:CreateTexture(nil, "OVERLAY", nil, 1)
             pip._borderBox:SetTexture(ns.CP_SHAPE.WHITE)
         end
-        local box = pip._borderBox
-        box:SetVertexColor(bc.r, bc.g, bc.b, bc.a or 1)
+        box = pip._borderBox
+        local grow = bSize * (ns.CP_SHAPE.BORDER_GROW[shape] or 1)
+        box:SetVertexColor(bc.r, bc.g, bc.b, a)
         box:ClearAllPoints()
-        box:SetPoint("TOPLEFT", pip, "TOPLEFT", -bSize, bSize)
-        box:SetPoint("BOTTOMRIGHT", pip, "BOTTOMRIGHT", bSize, -bSize)
+        box:SetPoint("TOPLEFT", pip, "TOPLEFT", -grow, grow)
+        box:SetPoint("BOTTOMRIGHT", pip, "BOTTOMRIGHT", grow, -grow)
+        if maskPath then
+            if not pip._borderMask then pip._borderMask = plate:CreateMaskTexture() end
+            local bm = pip._borderMask
+            bm:SetTexture(maskPath, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+            bm:ClearAllPoints()
+            bm:SetAllPoints(box)
+            bm:Show()
+            pcall(box.RemoveMaskTexture, box, bm); box:AddMaskTexture(bm)
+        elseif pip._borderMask then
+            pcall(box.RemoveMaskTexture, box, pip._borderMask)
+            pip._borderMask:Hide()
+        end
         box:Show()
-    else
-        if pip._border then pip._border:Hide() end
-        if pip._borderBox then pip._borderBox:Hide() end
+        pip._bdShape, pip._bdSize, pip._bdR, pip._bdG, pip._bdB, pip._bdA = shape, bSize, bc.r, bc.g, bc.b, a
+    elseif pip._borderBox then
+        pip._borderBox:Hide()
     end
 end
 
--- Hide a pip's shape decorations (textured border + solid border box).
+-- Hide a pip's shape decorations (the solid border box).
 function ns.HidePipDecor(pip)
-    if pip._border then pip._border:Hide() end
     if pip._borderBox then pip._borderBox:Hide() end
 end
 
@@ -319,7 +327,7 @@ end
 local function UpdateClassPowerOnPlate(plate)
     if not plate or not plate._cpPips then return end
     if not classPowerType
-       or (classPowerFormReq and GetShapeshiftFormID() ~= classPowerFormReq) then
+       or (classPowerFormReq and EllesmereUI.ShapeshiftFormID() ~= classPowerFormReq) then
         for i = 1, #plate._cpPips do
             plate._cpPips[i]:Hide()
             if plate._cpPips[i]._bg then plate._cpPips[i]._bg:Hide() end
@@ -356,6 +364,16 @@ local function UpdateClassPowerOnPlate(plate)
             anchorRelPoint = "BOTTOM"
             anchorFrame = plate.health
             yDir = -1
+        end
+    end
+
+    local pointX, pointY
+    if plate._npIndependentPositions then
+        local parent, relative, x, y, point, u, v = ns.NP_ElementPositions.Anchors.ClassPowerAnchor(plate)
+        if parent then
+            anchorFrame, anchorRelPoint, anchorPoint = parent, relative, point
+            cpXOff, cpYOff = x, y * yDir
+            pointX, pointY = u, v
         end
     end
 
@@ -627,13 +645,18 @@ local function UpdateClassPowerOnPlate(plate)
 
     local emptyCol = ns.GetClassPowerEmptyColor()
 
-    local leftAnchor = (anchorPoint == "BOTTOM") and "BOTTOMLEFT" or "TOPLEFT"
+    local leftAnchor = yDir == 1 and "BOTTOMLEFT" or "TOPLEFT"
 
     -- Energy bar: "inner" sits against the health bar and pushes the pips outward.
     local eShown = ns.CP_EnergyBarActive()
     local eInner = eShown and ns.GetClassPowerEnergyAnchor() == "inner"
     local eH = eShown and math.max(1, math.floor(ns.GetClassPowerEnergyHeight() / onePx + 0.5)) * onePx or 0
     local eGap = math.max(scaledGap, onePx)
+    if pointX then
+        -- Convert the selected point of the whole pip row to its native edge.
+        cpXOff = cpXOff + halfGroup - (pointX + 0.5) * groupW
+        cpYOff = cpYOff - (pointY + 0.5 * yDir) * scaledH * yDir - (eInner and (eH + eGap) or 0)
+    end
     local pipY = yDir * (cpYOff + (eInner and (eH + eGap) or 0))
 
     -- Engine-owned warrior charge fill: size and anchor the shared overlay
@@ -682,7 +705,7 @@ local function UpdateClassPowerOnPlate(plate)
             -- never enable a shape pay nothing; a pip that ever had a mask/border keeps those
             -- fields so it still routes through ApplyPipShape to clean up when reverted.
             if cpShape ~= "rectangle" or cpBorderOn
-               or pip._shapeMask or pip._border or pip._borderBox then
+               or pip._shapeMask or pip._borderBox then
                 ns.ApplyPipShape(plate, pip, cpShape, cpBorderOn, cpBorderCol, borderPx)
             end
 
@@ -891,7 +914,7 @@ GetClassPowerTopPush = function(plate)
     if ns.GetClassPowerPos() ~= "top" then return 0 end
     if not plate or not plate.unit or not UnitIsUnit(plate.unit, "target") then return 0 end
     local cpScale = ns.GetClassPowerScale()
-    local cpYOff = ns.GetClassPowerYOffset()
+    local cpYOff = GetNativeClassPowerYOffset()
     -- Square-footprint shapes are taller than the flat rectangle pip.
     local h = ns.CP_SHAPE.SQUARE[ns.GetClassPowerShape()] and CP_PIP_W or CP_PIP_H
     local push = h * cpScale + cpYOff
@@ -909,7 +932,7 @@ SetClassPowerTopPush(GetClassPowerTopPush)
 -- Find the target plate and update pips
 local function RefreshClassPower()
     -- Form check (e.g. Druid combo points only in cat form)
-    if classPowerFormReq and GetShapeshiftFormID() ~= classPowerFormReq then
+    if classPowerFormReq and EllesmereUI.ShapeshiftFormID() ~= classPowerFormReq then
         -- Only need to hide pips on the target plate (others never have them)
         if ns._cachedTargetPlate then HideClassPowerOnPlate(ns._cachedTargetPlate) end
         return
@@ -925,7 +948,7 @@ end
 -- Called on target change and settings change (not on every power tick).
 local function RefreshClassPowerFull()
     -- Form check (e.g. Druid combo points only in cat form)
-    local formHidden = classPowerFormReq and GetShapeshiftFormID() ~= classPowerFormReq
+    local formHidden = classPowerFormReq and EllesmereUI.ShapeshiftFormID() ~= classPowerFormReq
     -- PERF: only the target plate shows pips; only it needs reposition for cpPush
     local tp = ns._cachedTargetPlate
     if tp and tp.unit then
@@ -1133,6 +1156,7 @@ ApplyClassPowerSetting = function()
     end
 end
 ns.ApplyClassPowerSetting = ApplyClassPowerSetting
+ns.NP_UpdateClassPowerOnPlate = UpdateClassPowerOnPlate
 ns.RefreshClassPower = RefreshClassPowerFull
 local function DarkenColor(r, g, b, factor)
     factor = factor or 0.60

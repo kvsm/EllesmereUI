@@ -369,17 +369,23 @@ end
 -- selfAura == false covers spells whose own aura lands elsewhere (Polymorph,
 -- Frost Nova, ...). A talent entry that tracks a debuff it applies still reads
 -- selfAura == true (Frost Mage's Shatter tracks its linked Freezing debuff on
--- the target), so a harmful linked spell counts as well.
+-- the target), so a harmful linked spell counts as well. A secret selfAura
+-- or linked id counts as not elsewhere. Shared with the stack twins
+-- (EllesmereUICdmTbbDecimals.lua), which build target slots from it.
 local function EntryOnOtherUnit(info, harmful)
-    if info.selfAura == false then return true end
+    local selfAura = info.selfAura
+    if issecretvalue and issecretvalue(selfAura) then return false end
+    if selfAura == false then return true end
     local linked = info.linkedSpellIDs
     if harmful and linked then
         for i = 1, #linked do
-            if linked[i] and harmful(linked[i]) then return true end
+            local id = linked[i]
+            if id and not (issecretvalue and issecretvalue(id)) and harmful(id) then return true end
         end
     end
     return false
 end
+ns.EntryOnOtherUnit = EntryOnOtherUnit
 
 -- Whether any of the glow spells (sids: set of spellIDs) is tracked on another
 -- unit (a target debuff such as Freezing). Only then does the buff ticker need
@@ -506,8 +512,9 @@ local function RefreshUsableCooldowns()
 end
 
 -- The icon Hidden Until Usable shows: off cooldown (the GCD does not count) and usable.
--- requirePower: missing power counts as not usable too.
-local function UsablePressable(sid, requirePower)
+-- requirePower: missing power counts as not usable too. anyStance: a stance or
+-- form that cannot cast it counts as usable.
+local function UsablePressable(sid, requirePower, anyStance)
     local onCD = usableOnCD[sid]
     if onCD == nil then
         onCD = ReadRealCooldown(sid); usableOnCD[sid] = onCD
@@ -518,7 +525,8 @@ local function UsablePressable(sid, requirePower)
         local info = C_Spell.GetSpellCooldown(sid)
         if not (info and info.isActive) then onCD = false; usableOnCD[sid] = false end
     end
-    return not onCD and not ns.CdmSpellNotUsable(sid, requirePower)
+    return not onCD and ((anyStance and ns.CdmSpellOutsideForm(sid))
+        or not ns.CdmSpellNotUsable(sid, requirePower))
 end
 
 local function SyncUsableEvents(on)
@@ -546,6 +554,13 @@ local function SyncUsableEvents(on)
         usableFlush:Hide()
         wipe(usableOnCD)
     end
+end
+
+-- A usability edge the game sends no event for (WoW Forever's Fire Nova as
+-- its Fire totem comes or goes, EUI_CDM_ForeverFireNova.lua): the pass a
+-- SPELL_UPDATE_USABLE queues, while a Glow When Usable entry is bound.
+function ns.BarGlowUsableEdge()
+    if usableEventsOn and usableFlush then usableFlush:Show() end
 end
 
 -- Power edge, registered only while a bound entry has Require Resource. Power
@@ -1006,7 +1021,7 @@ UpdateOverlayVisuals = function(only)
             local shouldGlow
             if mode == "USABLE" then
                 local btnSid = UsableSpellOf(overlay)
-                shouldGlow = btnSid ~= nil and UsablePressable(btnSid, entry.requirePower)
+                shouldGlow = btnSid ~= nil and UsablePressable(btnSid, entry.requirePower, entry.anyStance)
             elseif mode == "MISSING" then
                 shouldGlow = not auraActive
             else

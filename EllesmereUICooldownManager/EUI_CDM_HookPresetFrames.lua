@@ -117,6 +117,9 @@ function ns._AuraCustomPoke(barKey)
     if ns.CDM_KeptAuraPoke then ns.CDM_KeptAuraPoke(barKey) end
     -- So do the Glow at Stacks twins over the bar's icons (EUI_CDM_StackGlowTwin.lua).
     if ns.StackGlowTwin_Poke then ns.StackGlowTwin_Poke(barKey) end
+    -- 12.2 ACCESS [CooldownViewer items]: and the aura timers over the bar's
+    -- own-drawn cooldown icons (EUI_CDM_OwnDrawn.lua).
+    if EllesmereUI.IS_122 == true then ns.OdAuraPoke(barKey) end
 end
 
 -- Coalesced holder re-anchoring, driven by the bar-frame hooks.
@@ -201,7 +204,7 @@ do
         local wasTinted = f._rangeTinted
         if wasTinted then f._rangeTinted = nil end
         if not onRealCD then
-            local isUsable, notEnoughMana = C_Spell.IsSpellUsable(sid)
+            local isUsable, notEnoughMana = ns.CdmIsSpellUsable(sid)
             if notEnoughMana and ns.PresetIgnoresResourceTint(f) then
                 -- Short on power reads as usable; other reasons keep their grey.
                 isUsable, notEnoughMana = true, false

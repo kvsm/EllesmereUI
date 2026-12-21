@@ -2,7 +2,7 @@
 ## Title: |cff0cd29fEllesmereUI|r
 ## Notes: Shared framework for the EllesmereUI addon suite
 ## Author: Ellesmere
-## Version: 10.0.9
+## Version: 10.2.3
 ## SavedVariables: EllesmereUIDB
 ## IconTexture: Interface\AddOns\EllesmereUI\media\eg-logo.tga
 ## X-Curse-Project-ID: 1477613
@@ -54,6 +54,7 @@ EllesmereUI_AbsorbGlow.lua
 EllesmereUI_Panel.lua
 EllesmereUI_VisibilityRules.lua
 EllesmereUI_SharedHelpers.lua
+EllesmereUI_KnownItems.lua
 EllesmereUI_Popups.lua
 EllesmereUI_IconPicker.lua
 EllesmereUI_DebugMode.lua
@@ -76,6 +77,7 @@ EllesmereUI_Visibility.lua
 EllesmereUI_Presets.lua
 EllesmereUI_Profiles.lua
 EllesmereUI_PartyMode.lua
+EllesmereUI_WispAndRuin.lua
 EUI_MacroFactory.lua
 EUI_UnlockMode_PointAnchors.lua
 EUI_UnlockMode.lua
@@ -123,6 +125,7 @@ EllesmereUI_StyleCards.lua
 EllesmereUI_StyleChoicePopup.lua
 EllesmereUI_KickTrackerPopup.lua
 EllesmereUI_Release10Popup.lua
+EllesmereUI_SLCPopup.lua
 EllesmereUI_VideoGuides.lua
 
 # Spec Overrides (per-spec setting overrides within a profile)

@@ -6415,6 +6415,16 @@ local function Skin_Professions()
         end
         if cp.MinimizedSearchBox then WSkin.EditBox(cp.MinimizedSearchBox) end
         ProfFlatBar(cp.RankBar)
+        -- WoW Forever: the crafting page's own background (a keyless texture,
+        -- atlas Profession-Background-Template2) showed as a textured band
+        -- around the skill bar, above our panes.
+        if EllesmereUI.IS_FOREVER == true then
+            for _, r in ipairs({ cp:GetRegions() }) do
+                if r:GetObjectType() == "Texture" and r:GetAtlas() == "Profession-Background-Template2" then
+                    r:SetAlpha(0)
+                end
+            end
+        end
         SkinSchematic(cp.SchematicForm)
         SkinOutputLog(cp.CraftingOutputLog)
         local rl = cp.RecipeList
@@ -6891,8 +6901,8 @@ end
 -- The tracker's title color: focused, ready to turn in, its difficulty (with
 -- Title Difficulty Colors on), else its Title Color.
 local function LogTitleRGB(eqt, questID)
-    if questID == C_SuperTrack.GetSuperTrackedQuestID() then return eqt.GetFocusRGB() end
-    if C_QuestLog.IsComplete(questID) then return eqt.GetCompletedRGB() end
+    if eqt.FocusColorOn() and questID == C_SuperTrack.GetSuperTrackedQuestID() then return eqt.GetFocusRGB() end
+    if eqt.CompletedColorOn() and C_QuestLog.IsComplete(questID) then return eqt.GetCompletedRGB() end
     if eqt.TitleDifficultyOn() then
         local r, g, b = eqt.QuestDifficultyRGB(questID)
         if r then return r, g, b end
@@ -6905,7 +6915,7 @@ end
 -- objective whose text it shows, else the tracker's normal objective color.
 local LOG_OBJ_RGB = OBJECTIVE_TRACKER_COLOR and OBJECTIVE_TRACKER_COLOR.Normal or { r = 0.8, g = 0.8, b = 0.8 }
 local function LogObjectiveRGBA(eqt, questID, text, objs)
-    if C_QuestLog.IsComplete(questID) then
+    if eqt.CompletedColorOn() and C_QuestLog.IsComplete(questID) then
         local r, g, b = eqt.GetCompletedRGB()
         return r, g, b, 1
     end
@@ -8744,9 +8754,38 @@ local function SetCoinFont(button, fontSize)
     if ours then button:SetNormalFontObject(ours) end
 end
 
+-- One coin of a native price: its text, its width, shown while it fits (the
+-- leading coin always). Returns the price's width so far.
+local function PaintNativeCoin(button, value, symbol, show, blind, icon, spacing, maxWidth, width)
+    button:SetText(blind and value .. symbol or value)
+    button:SetWidth(button:GetTextWidth() + icon)
+    local part = button:GetWidth() + (width > icon and spacing or 0)
+    show = show and width + part <= maxWidth or (show and width == icon)
+    if show then width = width + part end
+    button:SetShown(show)
+    return width
+end
+
+-- Blizzard's own price frame: coins set by widget calls only. Its money helpers
+-- leave our values in its fields, and the gamepad merchant UI then gets blocked.
+local function PaintNativeCoins(moneyFrame, price, maxWidth, forceShow)
+    local gold = math.floor(price / (COPPER_PER_SILVER * SILVER_PER_GOLD))
+    local silver = math.floor(price / COPPER_PER_SILVER) % SILVER_PER_GOLD
+    local copper = price % COPPER_PER_SILVER
+    local blind = moneyFrame.colorblind
+    local icon = blind and 0 or (moneyFrame.small and MONEY_ICON_WIDTH_SMALL or MONEY_ICON_WIDTH)
+    local spacing = moneyFrame.small and MONEY_BUTTON_SPACING_SMALL or MONEY_BUTTON_SPACING
+    local width = PaintNativeCoin(moneyFrame.GoldButton, BreakUpLargeNumbers(gold), GOLD_AMOUNT_SYMBOL,
+        gold > 0, blind, icon, spacing, maxWidth, icon)
+    width = PaintNativeCoin(moneyFrame.SilverButton, silver, SILVER_AMOUNT_SYMBOL,
+        silver > 0, blind, icon, spacing, maxWidth, width)
+    PaintNativeCoin(moneyFrame.CopperButton, copper, COPPER_AMOUNT_SYMBOL,
+        copper > 0 or forceShow, blind, icon, spacing, maxWidth, width)
+end
+
 -- wide: the list's and the footer's coin spacing. Every price shows only its
 -- own coins, flush right (no empty column kept for a coin it lacks).
-local function UpdateMerchantMoney(moneyFrame, price, canAfford, maxWidth, fontSize, wide, forceShow)
+local function UpdateMerchantMoney(moneyFrame, price, canAfford, maxWidth, fontSize, wide, forceShow, native)
     local name = moneyFrame:GetName()
     -- Blizzard's color setter assigns its font objects (the color): ours at our
     -- size go on after it, before the price is measured.
@@ -8754,8 +8793,12 @@ local function UpdateMerchantMoney(moneyFrame, price, canAfford, maxWidth, fontS
     SetCoinFont(moneyFrame.GoldButton, fontSize)
     SetCoinFont(moneyFrame.SilverButton, fontSize)
     SetCoinFont(moneyFrame.CopperButton, fontSize)
-    MoneyFrame_SetMaxDisplayWidth(moneyFrame, maxWidth)
-    MoneyFrame_Update(name, price, forceShow)
+    if native then
+        PaintNativeCoins(moneyFrame, price, maxWidth, forceShow)
+    else
+        MoneyFrame_SetMaxDisplayWidth(moneyFrame, maxWidth)
+        MoneyFrame_Update(name, price, forceShow)
+    end
 
     local copper, silver, gold = moneyFrame.CopperButton, moneyFrame.SilverButton, moneyFrame.GoldButton
     local scale = moneyFrame:GetScale()
@@ -8889,10 +8932,27 @@ end
 -- Blizzard's own merchant tints (MerchantFrame_UpdateMerchantInfo; owner
 -- 2026-12-01: the red from before the grid): an item the player cannot use or
 -- buy is red at 0.9, half that while sold out or a known heirloom; only a
--- known heirloom is desaturated.
-local function TintMerchantIcon(icon, restricted, dimmed, known)
+-- known heirloom is desaturated. When Tint Known Items is enabled, usable known
+-- items use the shared known-item tint color (dimmed when sold out).
+local function MerchantItemKnownTint(itemID, itemLink, isBuyback, isUsable, knownHeirloom)
+    if not EllesmereUI._IsKnownItemsTintEnabled() then return false end
+    if not isUsable or knownHeirloom then return false end
+    if not isBuyback and owned.on then return false end
+    return EllesmereUI._IsItemKnown(itemID, itemLink) or false
+end
+
+local function TintMerchantIcon(icon, restricted, dimmed, known, knownItem)
     icon:SetDesaturated(known or false)
-    if restricted then
+    if known then
+        if restricted then icon:SetVertexColor(0.5, 0, 0) else icon:SetVertexColor(0.5, 0.5, 0.5) end
+    elseif knownItem then
+        local kc = EllesmereUI._KNOWN_ITEM_COLOR
+        if dimmed then
+            icon:SetVertexColor(kc.dimR, kc.dimG, kc.dimB)
+        else
+            icon:SetVertexColor(kc.r, kc.g, kc.b)
+        end
+    elseif restricted then
         if dimmed then icon:SetVertexColor(0.5, 0, 0) else icon:SetVertexColor(0.9, 0, 0) end
     elseif dimmed then
         icon:SetVertexColor(0.5, 0.5, 0.5)
@@ -9013,11 +9073,19 @@ local function UpdateCustomMerchantList(sf, child)
                 row.Name:SetPoint("RIGHT", row, "RIGHT", -priceInset, 0)
             end
 
+            local merchantItemID = not isBuyback and GetMerchantItemID(i) or nil
             local restricted, dimmed, known = MerchantItemRestrictions(
-                GetMerchantItemID(i), isBuyback, isUsable, isPurchasable, numAvailable)
+                merchantItemID, isBuyback, isUsable, isPurchasable, numAvailable)
+            local knownItem = MerchantItemKnownTint(merchantItemID, itemLink, isBuyback, isUsable, known)
+            if not knownItem and merchantItemID
+                and EllesmereUI._IsKnownItemsTintEnabled()
+                and not C_Item.IsItemDataCachedByID(merchantItemID)
+                and EllesmereUI._KnownItemsWatchMerchantID then
+                EllesmereUI._KnownItemsWatchMerchantID(merchantItemID)
+            end
             row.listRestricted = restricted
             PaintMerchantListQuality(row, itemLink, isBound)
-            TintMerchantIcon(row.SlotTexture, restricted, dimmed, known)
+            TintMerchantIcon(row.SlotTexture, restricted, dimmed, known, knownItem)
             if owned.markRow then owned.markRow(row, i, isBuyback) end
         else
             row:Hide()
@@ -9227,7 +9295,7 @@ local function PaintMerchantGridTile(tile, view, slot, cols, rows, hasPager, ent
     tile.Name:SetText(entry.listName)
     d.gridRestricted = entry.listRestricted
     PaintMerchantItemQuality(tile, icon, entry.listQuality, entry.listRestricted)
-    TintMerchantIcon(icon, entry.listRestricted, entry.dimmed, entry.known)
+    TintMerchantIcon(icon, entry.listRestricted, entry.dimmed, entry.known, entry.knownItem)
 
     local name = tile:GetName()
     local money = _G[name .. "MoneyFrame"]
@@ -9239,7 +9307,8 @@ local function PaintMerchantGridTile(tile, view, slot, cols, rows, hasPager, ent
     local priceWidth = tile:GetWidth() - LIST_ICON_INSET - size - GRID_TEXT_GAP - LIST_PAD
     money:ClearAllPoints()
     if showMoney then
-        UpdateMerchantMoney(money, price, canAfford, math.max(1, priceWidth - altWidth), fontSize)
+        UpdateMerchantMoney(money, price, canAfford, math.max(1, priceWidth - altWidth), fontSize,
+            nil, nil, not custom)
         money:SetPoint("LEFT", tile.Name, "LEFT", 0, priceY)
     end
     money:SetShown(showMoney)
@@ -9369,7 +9438,11 @@ end
 local function PaintMerchantListBuyback(button, art)
     local index = GetNumBuybackItems()
     local link = index > 0 and GetBuybackItemLink(index)
-    local texture = index > 0 and select(2, GetBuybackItemInfo(index))
+    local texture, usable
+    if index > 0 then
+        local _, icon, _, _, _, canUse = GetBuybackItemInfo(index)
+        texture, usable = icon, canUse
+    end
     local active = index > 0 and texture and texture ~= ""
     if not active then texture = nil end
     local itemChanged = art.index ~= index or art.link ~= link or art.texture ~= texture
@@ -9407,6 +9480,22 @@ local function PaintMerchantListBuyback(button, art)
         end
     end
     if art.border then art.border:SetShown(not not active) end
+
+    -- The footer draws its own icon over the hidden native buyback icon.
+    local knownItem = false
+    if active and EllesmereUI._IsKnownItemsTintEnabled() then
+        local itemID = link and C_Item.GetItemInfoInstant(link)
+        knownItem = MerchantItemKnownTint(itemID, link, true, usable, false)
+        if itemID and not C_Item.IsItemDataCachedByID(itemID) and EllesmereUI._KnownItemsWatchMerchantID then
+            EllesmereUI._KnownItemsWatchMerchantID(itemID)
+        end
+    end
+    if knownItem then
+        local kc = EllesmereUI._KNOWN_ITEM_COLOR
+        art.icon:SetVertexColor(kc.r, kc.g, kc.b)
+    else
+        art.icon:SetVertexColor(1, 1, 1)
+    end
 end
 
 local function CreateMerchantListFooter(frame)
@@ -9583,6 +9672,11 @@ EllesmereUI._Merchant_ExpandActive = ExpandActive
 EllesmereUI._Merchant_ExpandPerPage = function() return ex.perPage end
 
 EllesmereUI._Merchant_CustomGridPerPage = function() return ex.active and ex.perPage or nil end
+EllesmereUI._Merchant_ListVisible = function()
+    local d = _G.MerchantFrame and FFD[_G.MerchantFrame]
+    return d and d.merchantList and d.merchantList:IsVisible() or false
+end
+EllesmereUI._Merchant_OwnedActive = function() return owned.on == true end
 
 local function EX_NumPages()
     return math.max(1, math.ceil(#ex.matches / math.max(1, ex.perPage)))
@@ -9619,7 +9713,10 @@ local function ReadMerchantGridEntry(index, isBuyback)
     entry.listPrice = price and (not extended or price > 0) and price or nil
     entry.listQuality = link and select(3, C_Item.GetItemInfo(link))
     entry.listRestricted, entry.dimmed, entry.known = MerchantItemRestrictions(itemID, isBuyback, usable, purchasable, stock)
-    if itemID and (not name or not link or entry.listQuality == nil) then ex.pendingItems[itemID] = true end
+    entry.knownItem = MerchantItemKnownTint(itemID, link, isBuyback, usable, entry.known)
+    local knownUncached = itemID and EllesmereUI._IsKnownItemsTintEnabled()
+        and not C_Item.IsItemDataCachedByID(itemID)
+    if itemID and (not name or not link or entry.listQuality == nil or knownUncached) then ex.pendingItems[itemID] = true end
     if name then return entry end
 end
 
@@ -10119,11 +10216,6 @@ local function OwnedOn()
     return db and db.merchantMarkOwned == true and db.reskinMerchant ~= false or false
 end
 
--- The game's "Collected (%d/%d)" as a pattern: its numbers (%d or %1$d) match
--- any number, everything else literally.
-local PET_COLLECTED = ITEM_PET_KNOWN:gsub("%%%d?%$?d", "\001")
-PET_COLLECTED = "^" .. PET_COLLECTED:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0"):gsub("\001", "%%d+") .. "$"
-
 -- An item the player already has: its tooltip reads "Already known" (recipe,
 -- mount, toy...) or "Collected (x/y)" (a companion pet already in the journal).
 -- Cached by item ID, since the vendor's filter re-maps the indexes with no
@@ -10134,15 +10226,9 @@ local function MerchantItemKnown(index)
     local known = knownCache[id]
     if known ~= nil then return known end
     if not C_Item.IsItemDataCachedByID(id) then return false, id end
-    known = false
     local tip = C_TooltipInfo.GetMerchantItem(index)
-    for _, line in ipairs(tip and tip.lines or {}) do
-        local text = line.leftText
-        if text and (text == ITEM_SPELL_KNOWN or text:find(PET_COLLECTED)) then
-            known = true
-            break
-        end
-    end
+    if not (tip and tip.lines) then return false end
+    known = EllesmereUI._IsKnownItemTooltip(tip.lines)
     knownCache[id] = known
     return known
 end
@@ -10215,7 +10301,7 @@ end
 -- returns at once while the setting is off.
 local function MarkOwnedNative()
     if not owned.on then return end
-    if EllesmereUIDB.merchantShowAsList or GetFFD(MerchantFrame).merchantGrid then return end
+    if EllesmereUI._Merchant_ListVisible() or GetFFD(MerchantFrame).merchantGrid then return end
     local sell = (MerchantFrame.selectedTab or 1) == 1
     for i = 1, EX_NATIVE_PER_PAGE do
         local tile = _G["MerchantItem" .. i]
@@ -10262,6 +10348,20 @@ end
 -- Built at load, so no skin callback wraps it. The collection events come in
 -- bursts: one repaint per frame.
 local ownedRedrawSoon = WSkin.Debounce(OwnedRedraw)
+
+EllesmereUI._Merchant_RefreshKnown = WSkin.Debounce(function()
+    local f = _G.MerchantFrame
+    if not f or not f:IsShown() then return end
+    local d = FFD[f]
+    if d and d.merchantListFooter then
+        RefreshMerchantBuybackQuality(d.merchantListFooter)
+    end
+    if d and d.merchantList then
+        UpdateCustomMerchantList(d.merchantList, d.merchantListChild)
+    elseif d and d.merchantGrid then
+        ex.updateSoon()
+    end
+end)
 
 -- While the setting is on, MERCHANT_SHOW / MERCHANT_CLOSED; while a vendor is
 -- open, also what can make an item owned. The cache lasts one visit.
@@ -11741,19 +11841,30 @@ local function QuestCoinObject(coin, label, shared)
     return true
 end
 
+-- Coins are resized by widget calls: Blizzard's money update, run from here,
+-- leaves our values in the frame's fields and blocks the gamepad quest UI.
+-- Each shown coin takes its own text plus icon (PaintNativeCoins' rule), never
+-- the width change of its text: Blizzard measures the coins with the font
+-- object they carry (ours, from the last pass) and only then puts its own back
+-- (SetMoneyFrameColor), so a text difference would count the fonts twice.
 local function QuestMoneyFont(money, shared)
     if not CanSkinQuestFrame(money) or not money:IsShown() then return end
-    local changed
+    local icon = money.colorblind and 0 or (money.small and MONEY_ICON_WIDTH_SMALL or MONEY_ICON_WIDTH)
+    local grow = 0
     for _, coin in ipairs({ money.GoldButton, money.SilverButton, money.CopperButton }) do
         if CanSkinQuestFrame(coin) then
-            if QuestFont(coin.Text, shared) then changed = true end
+            local oldWidth = coin:GetWidth()
+            local changed = QuestFont(coin.Text, shared)
             if QuestCoinObject(coin, coin.Text, shared) then changed = true end
+            local newText = coin:GetTextWidth()
+            if changed and coin:IsShown() and not (issecretvalue(newText) or issecretvalue(oldWidth)) then
+                local width = newText + icon
+                coin:SetWidth(width)
+                grow = grow + width - oldWidth
+            end
         end
     end
-    local amount = money.lastArgMoney
-    if changed and not issecretvalue(amount) and type(amount) == "number" then
-        MoneyFrame_Update(money, amount, money.lastArgForceShow)
-    end
+    if grow ~= 0 then money:SetWidth(money:GetWidth() + grow) end
 end
 
 local function QuestColor(region, r, g, b)
@@ -12335,7 +12446,24 @@ local function LayoutQuestInfo(child, width)
         rewards:SetWidth(width)
         LayoutQuestRewards(rewards, width)
     end
-    scroll:UpdateScrollChildRect()
+    -- No UpdateScrollChildRect on quest scrolls: its range callback, run from
+    -- here, taints the bar's extents that QUEST_ITEM_UPDATE reads (gamepad).
+end
+
+-- Blizzard's hide-if-unscrollable flag, set from here, is read tainted by the
+-- quest window's events (gamepad footer blocked): the bar fades by alpha instead.
+local unscrollableBars = setmetatable({}, { __mode = "k" })
+ns.UnscrollableBars = unscrollableBars
+local function FadeUnscrollableQuestBar(bar, steady)
+    if unscrollableBars[bar] ~= nil then return end
+    local function Fit()
+        local off = not bar:HasScrollableExtent()
+        if unscrollableBars[bar] == off then return end
+        unscrollableBars[bar] = off
+        if steady then steady() else bar:SetAlpha(off and 0 or 1) end
+    end
+    hooksecurefunc(bar, "Update", Fit)
+    Fit()
 end
 
 local function SkinEUIQuest(frame)
@@ -12369,14 +12497,15 @@ local function SkinEUIQuest(frame)
                 bar:ClearAllPoints()
                 bar:SetPoint("TOPLEFT", scroll, "TOPRIGHT", 1, -2)
                 bar:SetPoint("BOTTOMLEFT", scroll, "BOTTOMRIGHT", 1, 2)
-                bar:SetHideIfUnscrollable(true)
+                local steady
                 if ns.ForeverSkinSheetScrollBar then
                     ns.ForeverSkinSheetScrollBar(bar, WSkin)
                     -- the character sheet's stat sidebar strength (idle, hovered)
-                    if ns.ForeverSteadyBar then ns.ForeverSteadyBar(bar, scroll, scroll:GetParent(), frame) end
+                    if ns.ForeverSteadyBar then steady = ns.ForeverSteadyBar(bar, scroll, scroll:GetParent(), frame) end
                 else
                     WSkin.ScrollBar(bar)
                 end
+                FadeUnscrollableQuestBar(bar, steady)
             end
         end
     end
@@ -12407,7 +12536,6 @@ local function SkinEUIQuest(frame)
         local properties = questRegionRestores[description]
         if not properties or not properties.font then return end
         description:SetFont(Theme.fontPath, DialogScaled(QUEST_TEXT_SIZE), outline)
-        if CanSkinQuestFrame(detail) then detail:UpdateScrollChildRect() end
     end
     -- Blizzard enables Accept when the description reveal finishes.
     if CanSkinQuestFrame(QuestFrameAcceptButton) then
@@ -12539,7 +12667,6 @@ local function SkinEUIQuest(frame)
         if (child == QuestDetailScrollChildFrame or child == QuestRewardScrollChildFrame)
             and child:IsVisible() and CanSkinQuestFrame(rewards) and CanSkinQuestFrame(child:GetParent()) then
             LayoutQuestRewards(rewards, full)
-            child:GetParent():UpdateScrollChildRect()
         end
     end)
     if QuestFrameDetailPanel:IsVisible() and QuestInfoTitleHeader:GetParent() == QuestDetailScrollChildFrame then
@@ -12558,7 +12685,6 @@ local function SkinEUIQuest(frame)
                 and CanSkinQuestFrame(scroll) and CanSkinQuestFrame(rewards) then
                 FontQuestInfo(child, child == QuestDetailScrollChildFrame)
                 if rewards:GetParent() == child then LayoutQuestRewards(rewards, full) end
-                scroll:UpdateScrollChildRect()
             end
         end
         if QuestModelScene:GetParent() == frame then StylePortrait(frame) end
@@ -12631,7 +12757,6 @@ local function Skin_Quest()
         WSkin.White(QuestProgressRequiredItemsText)
         WSkin.White(QuestProgressRequiredMoneyText, QUEST_MUTED, QUEST_MUTED, QUEST_MUTED)
         LayoutQuestProgressItems(child, frame:GetWidth() - QUEST_INSET - QUEST_SCROLL_GUTTER)
-        if CanSkinQuestFrame(QuestProgressScrollFrame) then QuestProgressScrollFrame:UpdateScrollChildRect() end
     end
     hooksecurefunc("QuestFrameProgressItems_Update", StyleProgress)
     QuestFrameProgressPanel:HookScript("OnHide", function() ResetQuestProgressItems(QuestProgressScrollChildFrame) end)
@@ -13370,6 +13495,14 @@ local function Skin_AuctionHouse()
     local function MoneyBox(eb)
         if not eb then return end
         WSkin.EditBox(eb)
+        -- The fade takes the coin icon too: put it back, gold by Blizzard's own rule
+        -- (dimmed from darkenOnDigits digits on, as its OnTextChanged does; that runs
+        -- only when the text changes, so a box whose text stays would keep our fade).
+        local tex, dd = eb.texture, eb.darkenOnDigits
+        if tex then
+            local txt = dd and eb:GetText()
+            tex:SetAlpha((txt and #txt >= dd) and 0.2 or 1)
+        end
         local n = eb.GetName and eb:GetName()
         if n then
             for _, suf in ipairs({ "Left", "Middle", "Right" }) do
@@ -13377,6 +13510,22 @@ local function Skin_AuctionHouse()
                 if t and t.SetAlpha then t:SetAlpha(0) end
             end
         end
+    end
+    -- Moves a frame dx px along x once (every point it has); nothing while it
+    -- has no point or one is unreadable.
+    local function ShiftOnceX(fr, dx)
+        if not fr or GetFFD(fr).shiftedX then return end
+        local np = fr:GetNumPoints() or 0
+        if np == 0 then return end
+        local pts = {}
+        for i = 1, np do
+            local p, rel, rp, x, y = fr:GetPoint(i)
+            if not p then return end
+            pts[i] = { p, rel, rp, (x or 0) + dx, y or 0 }
+        end
+        GetFFD(fr).shiftedX = true
+        fr:ClearAllPoints()
+        for i = 1, np do local q = pts[i]; fr:SetPoint(q[1], q[2], q[3], q[4], q[5]) end
     end
     local function MoneyInputs(mi)
         if not mi then return end
@@ -13827,29 +13976,21 @@ local function Skin_AuctionHouse()
         if ibf.BuyoutFrame then StateBtn(ibf.BuyoutFrame.BuyoutButton) end
         if ibf.BidFrame then
             StateBtn(ibf.BidFrame.BidButton)
-            -- Bid button rides 20px right on the bottom bar (one-shot).
-            local bb = ibf.BidFrame.BidButton
-            if bb and not GetFFD(bb).shiftedX then
-                local np = bb:GetNumPoints() or 0
-                local pts, ok = {}, np > 0
-                for i = 1, np do
-                    local p, rel, rp, x, y = bb:GetPoint(i)
-                    if not p then ok = false break end
-                    pts[i] = { p, rel, rp, (x or 0) + 20, y or 0 }
-                end
-                if ok then
-                    GetFFD(bb).shiftedX = true
-                    bb:ClearAllPoints()
-                    for i = 1, #pts do local t = pts[i]; bb:SetPoint(t[1], t[2], t[3], t[4], t[5]) end
-                end
-            end
+            -- Bid button rides 20px right (one-shot). While the bid box shows its
+            -- copper field (WoW Forever: Blizzard widens it by 50px), the bid row rides
+            -- 20px left too, so the button clears the copper box and still clears
+            -- Buyout; retail's row stays where Blizzard put it.
+            local bf = ibf.BidFrame
+            ShiftOnceX(bf.BidButton, 20)
+            local copper = bf.BidAmount and bf.BidAmount.copper
+            if copper and copper:IsShown() then ShiftOnceX(bf, -20) end
         end
         ItemDisplay(ibf)
         List(ibf.ItemList, true)
     end
     local function ReFadeMoney()
         for _, n in ipairs({ "AuctionHouseFrameGold", "AuctionHouseFrameSilver",
-                             "BidAmountGold", "BidAmountSilver" }) do
+                             "BidAmountGold", "BidAmountSilver", "BidAmountCopper" }) do
             MoneyBox(_G[n])
         end
     end
@@ -14227,7 +14368,22 @@ local function Skin_AuctionHouse()
     local function SyncTabSel()
         if type(f.GetDisplayMode) ~= "function" then return end
         local ok, dm = pcall(f.GetDisplayMode, f)
-        if not ok or dm == nil then return end
+        if not ok then return end
+        -- Before Blizzard's OnShow picks Buy (the first open's skin pass) the mode
+        -- is still nil: leave the lines as built, so they show from the first frame.
+        if dm == nil and not f:IsShown() then return end
+        -- Another addon's tab (nil or a non-stock mode): zone lines off, no tab lit.
+        local stock = false
+        if dm ~= nil and type(_G.AuctionHouseFrameDisplayMode) == "table" then
+            for _, m in pairs(_G.AuctionHouseFrameDisplayMode) do
+                if m == dm then stock = true break end
+            end
+        end
+        if ad.zoneHost then ad.zoneHost:SetShown(stock) end
+        if not stock then
+            for _, t in ipairs(ahTabs) do WSkin.SetTabSelection(t, false) end
+            return
+        end
         local any = false
         for _, t in ipairs(ahTabs) do
             if t.displayMode ~= nil then
@@ -14303,6 +14459,12 @@ local function Skin_AuctionHouse()
         end
         WSkin.HookShow(f, WSkin.Debounce(function()
             if f:IsVisible() then Skin_AuctionHouse() end
+        end))
+        -- Restored from a near-zero-scale hide while shown: no OnShow fires, so re-snap borders here.
+        -- One pass per frame, at the scale the calls left (the Shifter's zoom step and its
+        -- re-assert land in the same frame).
+        hooksecurefunc(f, "SetScale", WSkin.Debounce(function()
+            if f:GetScale() >= 0.1 then EllesmereUI.PP.ResnapBordersUnder(f) end
         end))
     end
 end
