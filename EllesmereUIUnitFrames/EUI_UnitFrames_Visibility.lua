@@ -145,22 +145,30 @@ function ns.HealthVisibilityEnabled(s, frame)
     return health or mana
 end
 
--- Step curve: 1 below full, the stamped base alpha at full. Re-pointed only
--- when the base changes (stamp kept in frame[stampKey]).
-local function BaseCurve(frame, key, stampKey, base)
-    local c = frame[key]
-    if not c then
-        c = C_CurveUtil.CreateCurve()
-        c:SetType(Enum.LuaCurveType.Step)
-        frame[key] = c
+-- 12.2 CHANGE [SetAlpha asks for the Color capability]: the reveal's curve is a
+-- color curve there, read with the plain percent, and its alpha is the answer.
+local IS_122 = EllesmereUI.IS_122 == true
+local function CurvePoint(a) return IS_122 and CreateColor(1, 1, 1, a) or a end
+local function CurveAlpha(frame, unit)
+    if IS_122 then return frame._healthVisCurve:Evaluate(UnitHealthPercent(unit, false)).a end
+    return UnitHealthPercent(unit, false, frame._healthVisCurve)
+end
+
+-- Step curve: 1 below full health, the base alpha at full. Re-pointed only when
+-- the base changes.
+local function HealthRevealAlpha(frame, base)
+    if not frame._healthVisCurve then
+        -- 12.2 CHANGE [SetAlpha asks for the Color capability]
+        frame._healthVisCurve = IS_122 and C_CurveUtil.CreateColorCurve() or C_CurveUtil.CreateCurve()
+        frame._healthVisCurve:SetType(Enum.LuaCurveType.Step)
     end
-    if frame[stampKey] ~= base then
-        c:ClearPoints()
-        c:AddPoint(0, 1)
-        c:AddPoint(1, base)
-        frame[stampKey] = base
+    if frame._healthVisCurveAlpha ~= base then
+        frame._healthVisCurve:ClearPoints()
+        frame._healthVisCurve:AddPoint(0, CurvePoint(1))
+        frame._healthVisCurve:AddPoint(1, CurvePoint(base))
+        frame._healthVisCurveAlpha = base
     end
-    return c
+    return CurveAlpha(frame, frame._euiUnit)
 end
 
 -- Mana missing, as a clean boolean. Mana reads secret even out of combat (WoW
@@ -228,7 +236,12 @@ local function PaintReveal(frame)
         return 1
     end
     if not frame._healthVisHealth then return base end
-    return UnitHealthPercent(frame._euiUnit, false, BaseCurve(frame, "_healthVisCurve", "_healthVisCurveAlpha", base))
+    return HealthRevealAlpha(frame, base)
+end
+
+-- The reveal's alpha right now, nil while it does not apply.
+function ns.UF_HealthVisNow(frame)
+    if frame._healthVisLive and frame._healthVisBase ~= nil then return PaintReveal(frame) end
 end
 
 -- Every writer of the reveal (the visibility pass, both hover handlers) goes
@@ -341,6 +354,22 @@ local function HoverOwner(frame, unitKey)
     return nil
 end
 
+-- True while the cursor rests on frame or on the mini that follows it, so the
+-- visibility pass keeps what the hover revealed. A mini counts only while its
+-- owner is shown, as in HoverOwner.
+function ns.UF_HoverHeld(unitKey, frame)
+    if not frame:IsShown() then return false end
+    if frame._visHovered then return true end
+    local mini = FollowingMini(unitKey)
+    return (mini and mini._visHovered) or false
+end
+
+-- OnHide: a frame hidden under the cursor may get no OnLeave, and must not come
+-- back revealed for a cursor that has moved on.
+function ns.UF_HoverClear(frame)
+    frame._visHovered = nil
+end
+
 -- Hover reveal for frame (the unit button under the cursor, or a child that
 -- stands for it: the pet happiness icon). Lifts the owner's Mouseover rest and
 -- the mini that follows it, and returns frame's own settings (its tooltip
@@ -349,6 +378,7 @@ local function HoverReveal(frame)
     local unitKey = HoverKey(frame)
     local tipS = unitKey and db and db.profile and db.profile[unitKey]
     if not tipS then return nil end
+    frame._visHovered = true
     local owner, ownerKey = HoverOwner(frame, unitKey)
     local s = ownerKey and db.profile[ownerKey]
     if not s then return tipS end
@@ -375,6 +405,7 @@ end
 
 -- The leave's counterpart of HoverReveal.
 local function HoverRestore(frame)
+    frame._visHovered = nil
     frame._healthVisHovered = nil
     local unitKey = HoverKey(frame)
     if not (unitKey and db and db.profile and db.profile[unitKey]) then return end
@@ -430,6 +461,7 @@ end
 
 local function UnitFrame_OnLeave(self)
     if not self._euiUnit then
+        self._visHovered = nil
         self._healthVisHovered = nil
         return
     end
